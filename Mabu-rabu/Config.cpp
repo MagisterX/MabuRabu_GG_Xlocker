@@ -176,6 +176,17 @@ void LoadConfig() {
         LogToFile(L"[Mabu-rabu] [Config] Invalid LabsLogo value: %d. Disabling.", rawLogo);
         g_Config.DisableLabsLogo = false;
     }
+
+    // пасхалка
+    int rawMosaLina = GetPrivateProfileIntW(L"Settings", L"MosaLina", 0, iniPath.c_str());
+    int cleanMosaLina = SanitizeRange(rawMosaLina, 0, 1);
+    if (cleanMosaLina != -1) {
+        g_Config.MosaLina = (cleanMosaLina == 1);
+    }
+    else {
+        LogToFile(L"[Mabu-rabu] [Config] Invalid MosaLina value: %d. Disabling.", rawMosaLina);
+        g_Config.MosaLina = false;
+    }
 }
 
 void RotateLogFile() {

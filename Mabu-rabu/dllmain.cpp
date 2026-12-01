@@ -30,20 +30,20 @@
 #include "Config.h"
 
 // --- 1. Поиск начала функции по сигнатуре внутри нее (Pattern Scan + RtlLookupFunctionEntry) ---
-uintptr_t FindFunctionRVA(HMODULE hMod, const char* pattern, uintptr_t fallbackRVA, const wchar_t* funcName) {
+uintptr_t FindFunctionRVA(HMODULE hMod, const char* pattern, const wchar_t* funcName) {
     if (!hMod || !pattern || *pattern == '\0') {
-        LogToFile(L"[Mabu-rabu] [AutoScan] Invalid arguments for %s, using fallback RVA: 0x%llX", funcName, fallbackRVA);
-        return fallbackRVA;
+        LogToFile(L"[Mabu-rabu] [AutoScan] Invalid arguments for %s", funcName);
+        return 0;
     }
 
     auto dosHeader = reinterpret_cast<PIMAGE_DOS_HEADER>(hMod);
     if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE) {
-        return fallbackRVA;
+        return 0;
     }
 
     auto ntHeaders = reinterpret_cast<PIMAGE_NT_HEADERS>(reinterpret_cast<uint8_t*>(hMod) + dosHeader->e_lfanew);
     if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) {
-        return fallbackRVA;
+        return 0;
     }
     size_t imageSize = ntHeaders->OptionalHeader.SizeOfImage;
     uint8_t* baseBytes = reinterpret_cast<uint8_t*>(hMod);
@@ -63,8 +63,8 @@ uintptr_t FindFunctionRVA(HMODULE hMod, const char* pattern, uintptr_t fallbackR
 
     size_t patSize = bytes.size();
     if (patSize == 0 || imageSize < patSize) {
-        LogToFile(L"[Mabu-rabu] [AutoScan] Pattern size mismatch for %s, using fallback RVA: 0x%llX", funcName, fallbackRVA);
-        return fallbackRVA;
+        LogToFile(L"[Mabu-rabu] [AutoScan] Pattern size mismatch for %s", funcName);
+        return 0;
     }
     for (size_t i = 0; i <= imageSize - patSize; ++i) {
         bool found = true;
@@ -99,8 +99,8 @@ uintptr_t FindFunctionRVA(HMODULE hMod, const char* pattern, uintptr_t fallbackR
         }
     }
 
-    LogToFile(L"[Mabu-rabu] [AutoScan] Pattern failed for %s, using fallback RVA: 0x%llX", funcName, fallbackRVA);
-    return fallbackRVA;
+    LogToFile(L"[Mabu-rabu] [AutoScan] Pattern failed for %s", funcName);
+    return 0;
 }
 
 // Вспомогательный поиск без прямых C++-объектов внутри __try
@@ -110,17 +110,27 @@ static void* TryFindIL2CPPMethodInternal(HMODULE hMod, const char* namespaze, co
     auto il2cpp_assembly_get_image = reinterpret_cast<void* (*)(void*)>(GetProcAddress(hMod, "il2cpp_assembly_get_image"));
     auto il2cpp_class_from_name = reinterpret_cast<void* (*)(void*, const char*, const char*)>(GetProcAddress(hMod, "il2cpp_class_from_name"));
     auto il2cpp_class_get_method_from_name = reinterpret_cast<void** (*)(void*, const char*, int)>(GetProcAddress(hMod, "il2cpp_class_get_method_from_name"));
+    auto il2cpp_class_get_nested_types = reinterpret_cast<void* (*)(void*, void**)>(GetProcAddress(hMod, "il2cpp_class_get_nested_types"));
+    auto il2cpp_class_get_name = reinterpret_cast<const char* (*)(void*)>(GetProcAddress(hMod, "il2cpp_class_get_name"));
 
-    if (!il2cpp_domain_get  || !il2cpp_domain_get_assemblies || !il2cpp_assembly_get_image ||
+    if (!il2cpp_domain_get || !il2cpp_domain_get_assemblies || !il2cpp_assembly_get_image ||
         !il2cpp_class_from_name || !il2cpp_class_get_method_from_name) {
         return nullptr;
+    }
+
+    bool isNested = (namespaze && strncmp(namespaze, "nested", 6) == 0 && (namespaze[6] == '\0' || namespaze[6] == ':'));
+    const char* realNamespace = "";
+    if (isNested) {
+        realNamespace = (namespaze[6] == ':') ? (namespaze + 7) : "";
+    }
+    else if (namespaze) {
+        realNamespace = namespaze;
     }
 
     void* result = nullptr;
     __try {
         void* domain = il2cpp_domain_get();
         if (!domain) return nullptr;
-
 
         size_t count = 0;
         void** assemblies = il2cpp_domain_get_assemblies(domain, &count);
@@ -130,7 +140,44 @@ static void* TryFindIL2CPPMethodInternal(HMODULE hMod, const char* namespaze, co
                 void* image = il2cpp_assembly_get_image(assemblies[i]);
                 if (!image) continue;
 
-                void* klass = il2cpp_class_from_name(image, namespaze, className);
+                void* klass = nullptr;
+                if (!isNested) {
+                    klass = il2cpp_class_from_name(image, realNamespace, className);
+                }
+                else if (il2cpp_class_get_nested_types && il2cpp_class_get_name) {
+                    const char* dot = strchr(className, '.');
+                    if (!dot) {
+                        klass = il2cpp_class_from_name(image, realNamespace, className);
+                    }
+                    else {
+                        char rootName[256] = { 0 };
+                        size_t rootLen = dot - className;
+                        if (rootLen < sizeof(rootName)) {
+                            memcpy(rootName, className, rootLen);
+                            klass = il2cpp_class_from_name(image, realNamespace, rootName);
+
+                            const char* p = dot + 1;
+                            while (*p && klass) {
+                                const char* nextDot = strchr(p, '.');
+                                size_t len = nextDot ? (nextDot - p) : strlen(p);
+                                void* iter = nullptr;
+                                void* found = nullptr;
+
+                                while (void* nested = il2cpp_class_get_nested_types(klass, &iter)) {
+                                    const char* nName = il2cpp_class_get_name(nested);
+                                    if (nName && strncmp(nName, p, len) == 0 && nName[len] == '\0') {
+                                        found = nested;
+                                        break;
+                                    }
+                                }
+                                klass = found;
+                                if (!nextDot) break;
+                                p = nextDot + 1;
+                            }
+                        }
+                    }
+                }
+
                 if (!klass) continue;
 
                 void** methodInfo = il2cpp_class_get_method_from_name(klass, methodName, argsCount);
@@ -148,7 +195,7 @@ static void* TryFindIL2CPPMethodInternal(HMODULE hMod, const char* namespaze, co
     return result;
 }
 
-void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount, uintptr_t fallbackRVA) {
+void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount) {
     for (int attempt = 0; attempt < 16; ++attempt) {
         if (void* fnPtr = TryFindIL2CPPMethodInternal(hMod, namespaze, className, methodName, argsCount)) {
             uintptr_t rva = reinterpret_cast<uintptr_t>(fnPtr) - reinterpret_cast<uintptr_t>(hMod);
@@ -158,8 +205,8 @@ void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* class
         Sleep(16);
     }
 
-    LogToFile(L"[Mabu-rabu] [IL2CPP] Lookup failed for %hs.%hs, using fallback RVA: 0x%llX", className, methodName, fallbackRVA);
-    return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hMod) + fallbackRVA);
+    LogToFile(L"[Mabu-rabu] [IL2CPP] Lookup failed for %hs.%hs", className, methodName);
+    return nullptr;
 }
 
 // Конвертация GamePlatform в BundleConfiguration.BundleTypes
@@ -300,6 +347,97 @@ void* __fastcall hkRuntimeDeserialize(void* __this, void* reader, void* options,
     return runtimeObj;
 }
 
+size_t GetFieldOffset(HMODULE hMod, void* klass, const char* fieldName) {
+    if (!klass) return 0;
+    auto il2cpp_class_get_field_from_name = reinterpret_cast<void* (*)(void*, const char*)>(GetProcAddress(hMod, "il2cpp_class_get_field_from_name"));
+    auto il2cpp_field_get_offset = reinterpret_cast<size_t(*)(void*)>(GetProcAddress(hMod, "il2cpp_field_get_offset"));
+
+    if (!il2cpp_class_get_field_from_name || !il2cpp_field_get_offset) return 0;
+
+    void* field = il2cpp_class_get_field_from_name(klass, fieldName);
+    return field ? il2cpp_field_get_offset(field) : 0;
+}
+
+typedef void(__fastcall* Create_t)(void* __this, void* method);
+Create_t oCreate = nullptr;
+
+void __fastcall hkCreate(void* __this, void* method) {
+
+    oCreate(__this, method);
+    if (!g_Config.MosaLina) return;
+    if (!__this) return;
+
+    static size_t offSettings = 0;
+    static size_t offKeyword = 0;
+    static bool resolvedOffsets = false;
+
+    static HMODULE hGameAssembly = GetModuleHandleA("GameAssembly.dll");
+
+    static auto il2cpp_object_get_class = reinterpret_cast<void* (*)(void*)>(GetProcAddress(hGameAssembly, "il2cpp_object_get_class"));
+    static auto il2cpp_string_new = reinterpret_cast<void* (*)(const char*)>(GetProcAddress(hGameAssembly, "il2cpp_string_new"));
+    static auto il2cpp_string_chars = reinterpret_cast<const wchar_t* (*)(void*)>(GetProcAddress(hGameAssembly, "il2cpp_string_chars"));
+
+    if (!il2cpp_object_get_class || !il2cpp_string_new || !il2cpp_string_chars) {
+
+        LogToFile(L"[Demosaic] CRITICAL: Failed to resolve IL2CPP string/object exports! Update required.");
+
+        return;
+    }
+
+    // 1. Ищем оффсет поля settings один раз
+    if (!resolvedOffsets) {
+        void* mosaicClass = il2cpp_object_get_class(__this);
+        offSettings = GetFieldOffset(hGameAssembly, mosaicClass, "passSettings"); // Уточни имя поля в дампе!
+        if (!offSettings) {
+            LogToFile(L"[Demosaic] ERROR: Field 'passSettings' not found in MosaicRendererFeature! Game update broke offset lookup.");
+
+            return;
+        }
+    }
+
+    // 2. Достаем объект settings
+    void* settings = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(__this) + offSettings);
+    if (!settings) {
+        LogToFile(L"[Demosaic-Debug] this: 0x%p | passSettings is NULL", __this);
+
+        return;
+    }
+
+    // 3. Ищем оффсет <Keyword>k__BackingField один раз
+    if (!resolvedOffsets) {
+        void* settingsClass = il2cpp_object_get_class(settings);
+        offKeyword = GetFieldOffset(hGameAssembly, settingsClass, "<Keyword>k__BackingField");
+        if (!offKeyword) {
+            LogToFile(L"[Demosaic] ERROR: Field '<Keyword>k__BackingField' not found in Settings! Game update changed property name.");
+
+            return;
+        }
+        resolvedOffsets = true;
+    }
+
+    // 4. Читаем текущий Keyword до подмены
+    void* oldKeywordObj = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(settings) + offKeyword);
+    const wchar_t* oldKeywordStr = oldKeywordObj ? il2cpp_string_chars(oldKeywordObj) : L"<null>";
+
+    // 5. Подменяем на пустышку
+    const char* newKeyword = "GG_MOSALINA";
+    void* newKeywordObj = il2cpp_string_new(newKeyword);
+    if (!newKeywordObj) {
+        LogToFile(L"[Demosaic] ERROR: il2cpp_string_new returned nullptr!");
+
+        return;
+    }
+
+    LogToFile(L"[Demosaic-Debug] this: 0x%p | Current Keyword: '%s' (offSettings: 0x%zX, offKeyword: 0x%zX)",
+        __this, oldKeywordStr, offSettings, offKeyword);
+    //замена тут, как же неочевидно
+    *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(settings) + offKeyword) = newKeywordObj;
+
+    // 6. Логируем успешную подмену и старый кейворд
+    LogToFile(L"[Demosaic] SUCCESS: Replaced Keyword '%s' -> '%hs' (offSettings: 0x%zX, offKeyword: 0x%zX)",
+        oldKeywordStr, newKeyword, offSettings, offKeyword);
+}
+
 // --- 3. Обертка для CharacterIllustViewerController.Refresh ---
 typedef void(__fastcall* tRefreshIllustViewer)(void* __this, void* args, const void* method);
 tRefreshIllustViewer oRefreshIllustViewer = nullptr;
@@ -380,8 +518,8 @@ void* __fastcall hkBundleDeserialize(void* __this, void* reader, void* options, 
 void OnIL2CPPInitialized(HMODULE hGameAssembly) {
     LogToFile(L"[Mabu-rabu] Inside hk_il2cpp_init (Main Thread). Setting up hooks...");
 
-    auto HookIL2CPP = [&](const char* ns, const char* cls, const char* method, uintptr_t fallbackRVA, void* detour, void** original, int argsCount = 0) {
-        void* target = FindMethodViaIL2CPP(hGameAssembly, ns, cls, method, argsCount, fallbackRVA);
+    auto HookIL2CPP = [&](const char* ns, const char* cls, const char* method, void* detour, void** original, int argsCount = 0) {
+        void* target = FindMethodViaIL2CPP(hGameAssembly, ns, cls, method, argsCount);
         if (!target) {
             LogToFile(L"[Mabu-rabu] ERROR: Method not found: %hs.%hs::%hs\n", ns, cls, method);
             return;
@@ -397,35 +535,54 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
         };
 
     // Теперь можно безопасно искать сколь угодно много классов и методов по именам!
-    HookIL2CPP("Assets.Platform", "BundleConfiguration", "get_GamePlatform", RVA_BUNDLE_GET_PLATFORM, &hkBundleGetGamePlatform, reinterpret_cast<void**>(&oBundleGetGamePlatform));
+    HookIL2CPP("Assets.Platform", "BundleConfiguration", "get_GamePlatform", &hkBundleGetGamePlatform, reinterpret_cast<void**>(&oBundleGetGamePlatform));
 
-    HookIL2CPP("Assets.GameUi.Services", "EnvironmentService", "CreateAssetEnvironmentSettings", RVA_CREATE_ASSET_ENV, &hkCreateAssetEnv, reinterpret_cast<void**>(&oCreateAssetEnv), 2);
+    HookIL2CPP("Assets.GameUi.Services", "EnvironmentService", "CreateAssetEnvironmentSettings", &hkCreateAssetEnv, reinterpret_cast<void**>(&oCreateAssetEnv), 2);
 
     // Сюда же можно перенести и остальные хуки (или оставить их здесь)
     uintptr_t base = reinterpret_cast<uintptr_t>(hGameAssembly);
   
     // 1. Хук на десериализатор bc.neko (заменяет правку файла на диске)
-    CreateAndEnableHook(L"BundleConfigurationFormatter.Deserialize", base, RVA_BUNDLE_DESERIALIZE, &hkBundleDeserialize, reinterpret_cast<void**>(&oBundleDeserialize));
-
+    HookIL2CPP(
+        "nested:MessagePack",
+        "GeneratedMessagePackResolver.Assets.Platform.BundleConfigurationFormatter",
+        "Deserialize",
+        &hkBundleDeserialize,
+        reinterpret_cast<void**>(&oBundleDeserialize),
+        2
+    );
     // 2. Хук на ApplicationConfiguration.get_GamePlatform
-    HookIL2CPP("Assets.Configuration", "ApplicationConfiguration", "get_GamePlatform", RVA_GET_GAME_PLATFORM, &hkGetGamePlatform, reinterpret_cast<void**>(&oGetGamePlatform));
+    HookIL2CPP("Assets.Configuration", "ApplicationConfiguration", "get_GamePlatform", &hkGetGamePlatform, reinterpret_cast<void**>(&oGetGamePlatform));
 
-    uintptr_t rvaUpdateDataModel = FindFunctionRVA(hGameAssembly, PAT_UPDATE_DATA_MODEL, RVA_UPDATE_DATA_MODEL, L"BattleController.UpdateDataModel");
-    uintptr_t rvaRefreshViewer = FindFunctionRVA(hGameAssembly, PAT_REFRESH_VIEWER, RVA_REFRESH_ILLUST_VIEWER, L"CharacterIllustViewerController.Refresh");
+    uintptr_t rvaUpdateDataModel = FindFunctionRVA(hGameAssembly, PAT_UPDATE_DATA_MODEL, L"BattleController.UpdateDataModel");
+    uintptr_t rvaRefreshViewer = FindFunctionRVA(hGameAssembly, PAT_REFRESH_VIEWER, L"CharacterIllustViewerController.Refresh");
 
     //3. кокпит
-    CreateAndEnableHook(L"BattleController.UpdateDataModel", base, rvaUpdateDataModel, &hkUpdateDataModel, reinterpret_cast<void**>(&oUpdateDataModel));
-    CreateAndEnableHook(L"CharacterIllustViewerController.Refresh", base, rvaRefreshViewer, &hkRefreshIllustViewer, reinterpret_cast<void**>(&oRefreshIllustViewer));
+    if (rvaUpdateDataModel != 0)
+        CreateAndEnableHook(L"BattleController.UpdateDataModel", base, rvaUpdateDataModel, &hkUpdateDataModel, reinterpret_cast<void**>(&oUpdateDataModel));
+    if (rvaRefreshViewer != 0)
+        CreateAndEnableHook(L"CharacterIllustViewerController.Refresh", base, rvaRefreshViewer, &hkRefreshIllustViewer, reinterpret_cast<void**>(&oRefreshIllustViewer));
 
     //4. цензура
-    CreateAndEnableHook(L"RuntimeConfigurationFormatter.Deserialize", base, RVA_RUNTIME_DESERIALIZE, &hkRuntimeDeserialize, reinterpret_cast<void**>(&oRuntimeDeserialize));
+    HookIL2CPP(
+        "nested:MessagePack",
+        "GeneratedMessagePackResolver.Assets.Configuration.RuntimeConfigurationFormatter",
+        "Deserialize",
+        &hkRuntimeDeserialize,
+        reinterpret_cast<void**>(&oRuntimeDeserialize),
+        2
+    );
 
     //5 Lab circle annihilation cannon
     //In the name of clean screenshots
-    HookIL2CPP("Erolabs.Sdk", "FloatingButtonPresenter", "ShowAtEdge", RVA_EROLABS_BTN_SHOW_EDGE, &hkFloatingBtnShowEdge, reinterpret_cast<void**>(&oFloatingBtnShowEdge), 1);
+    if (g_Config.DisableLabsLogo)
+        HookIL2CPP("Erolabs.Sdk", "FloatingButtonPresenter", "ShowAtEdge", &hkFloatingBtnShowEdge, reinterpret_cast<void**>(&oFloatingBtnShowEdge), 1);
 
+    //MosaLina
+    if (g_Config.MosaLina)
+        HookIL2CPP("Assets.CustomRendererFeatures", "MosaicRendererFeature", "Create", &hkCreate, reinterpret_cast<void**>(&oCreate), 0);
 
-    // ...
+     //...
 }
 
 typedef int(__fastcall* t_il2cpp_init)(const char* domain_name);

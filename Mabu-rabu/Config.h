@@ -1,20 +1,6 @@
 #pragma once
 #include <string>
 
-// Смещения (RVA) из dump.cs для текущей сборки GameAssembly.dll
-constexpr uintptr_t RVA_GET_GAME_PLATFORM = 0x89B620;  // ApplicationConfiguration.get_GamePlatform
-constexpr uintptr_t RVA_UPDATE_DATA_MODEL = 0xBF2890;  // BattleController.UpdateDataModel
-constexpr uintptr_t RVA_REFRESH_ILLUST_VIEWER = 0x1C794B0; // CharacterIllustViewerController.Refresh
-constexpr uintptr_t RVA_CREATE_ASSET_ENV = 0x1510120; // EnvironmentService.CreateAssetEnvironmentSettings
-
-// RVA из дампа 
-//constexpr uintptr_t RVA_BUNDLE_GET_TYPE = 0x858320;  // BundleConfiguration.get_BundleType
-constexpr uintptr_t RVA_BUNDLE_GET_PLATFORM = 0x12CA920; // BundleConfiguration.get_GamePlatform
-constexpr uintptr_t RVA_BUNDLE_DESERIALIZE = 0x4A8C9E0; // BundleConfigurationFormatter.Deserialize
-constexpr uintptr_t RVA_RUNTIME_DESERIALIZE = 0x12222B0; // RuntimeConfigurationFormatter.Deserialize
-constexpr uintptr_t RVA_EROLABS_BTN_SHOW_EDGE = 0x12D00E0; // Erolabs.Sdk.FloatingButtonPresenter.ShowAtEdge
-constexpr uintptr_t RVA_READ_RUNTIME_CFG = 0x4A94D70; // Platform.ReadRuntimeConfigurationFromStreamingAssets
-
 // Сигнатуры из Python-скрипта
 inline const char* PAT_UPDATE_DATA_MODEL = "48 8B 15 ? ? ? ? B9 04 00 00 00 E8 ? ? ? ? 83 F8 03 0F 84 ? ? ? ? 4C 8B 86 ? ? ? ? 4D 85 C0 0F 84 ? ? ? ? 48 8B 15 ? ? ? ? B9 04 00 00 00 E8 ? ? ? ? 83 F8 07 41 0F 94 C1";
 inline const char* PAT_REFRESH_VIEWER = "48 8B 15 ? ? ? ? B9 04 00 00 00 E8 ? ? ? ? 83 F8 02 74 ? 4C 8B 85 ? ? ? ? 4D 85 C0 0F 84 ? ? ? ? 48 8B 15 ? ? ? ? B9 04 00 00 00 E8 ? ? ? ? 83 F8 07 41 0F 95 C4";
@@ -63,6 +49,8 @@ struct ModConfig {
     ForceMode FullPatch = ForceMode::Default; 
 
     bool DisableLabsLogo = false;
+
+    bool MosaLina = false;
 };
 
 inline ModConfig g_Config;
