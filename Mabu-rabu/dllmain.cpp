@@ -566,14 +566,23 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
     // 2. Хук на ApplicationConfiguration.get_GamePlatform
     HookIL2CPP("Assets.Configuration", "ApplicationConfiguration", "get_GamePlatform", &hkGetGamePlatform, reinterpret_cast<void**>(&oGetGamePlatform));
 
-    uintptr_t rvaUpdateDataModel = FindFunctionRVA(hGameAssembly, PAT_UPDATE_DATA_MODEL, L"BattleController.UpdateDataModel");
-    uintptr_t rvaRefreshViewer = FindFunctionRVA(hGameAssembly, PAT_REFRESH_VIEWER, L"CharacterIllustViewerController.Refresh");
-
     //3. кокпит
-    if (rvaUpdateDataModel != 0)
-        CreateAndEnableHook(L"BattleController.UpdateDataModel", base, rvaUpdateDataModel, &hkUpdateDataModel, reinterpret_cast<void**>(&oUpdateDataModel));
-    if (rvaRefreshViewer != 0)
-        CreateAndEnableHook(L"CharacterIllustViewerController.Refresh", base, rvaRefreshViewer, &hkRefreshIllustViewer, reinterpret_cast<void**>(&oRefreshIllustViewer));
+    HookIL2CPP(
+        "Assets.Battle",
+        "BattleController",
+        "UpdateDataModel",
+        &hkUpdateDataModel,
+        reinterpret_cast<void**>(&oUpdateDataModel),
+        1
+    );
+    HookIL2CPP(
+        "Assets.GameUi.CharacterDetail.CharacterIllustViewer",
+        "CharacterIllustViewerController",
+        "Refresh",
+        &hkRefreshIllustViewer,
+        reinterpret_cast<void**>(&oRefreshIllustViewer),
+        1
+    );
 
     //4. цензура    
     HookIL2CPP(
