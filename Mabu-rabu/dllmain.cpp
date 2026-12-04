@@ -236,6 +236,9 @@ void __fastcall hkFloatingBtnShowEdge(void* __this, int fromState, const void* m
     oFloatingBtnShowEdge(__this, fromState, method);
 }
 
+// Флаг активен только внутри текущего потока на время выполнения CreateAssetEnvironmentSettings
+thread_local bool g_SpoofPlatformForAssets = false;
+
 // --- Хук на BundleConfiguration.get_GamePlatform ---
 typedef int(__fastcall* tBundleGetGamePlatform)(void* __this, const void* method);
 tBundleGetGamePlatform oBundleGetGamePlatform = nullptr;
@@ -292,6 +295,12 @@ thread_local GamePlatform g_OverridePlatform = GamePlatform::Unknown;
 int __fastcall hkGetGamePlatform(void* __this, const void* method) {
     int platform = g_Config.ForcePlatform ? (int)g_Config.TargetPlatform : oGetGamePlatform(__this, method);
     if (platform == 58) return platform; //ehhhhh
+    if (g_SpoofPlatformForAssets && g_Config.FullPatch == ForceMode::ForceEnable
+        && platform == (int)GamePlatform::Nutaku) {
+        int target = (int)GamePlatform::Steamworks;
+        LogToFile(L"[Mabu-rabu] Forcing Nutaku to eat ffs.neko patch: %d -> %d", platform, target);
+        return target;
+    }
     //LogToFile(L"[Mabu-rabu] Spoofing GamePlatform: %d -> %d (g_SpoofPlatform=%d, diff=%d)",
        // platform, GetCockpitPlatform(), (int)g_SpoofPlatform, (int)(platform != GetCockpitPlatform()));
     if (g_SpoofPlatform && platform != GetCockpitPlatform()) {
@@ -482,7 +491,10 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
         }
     }
 
+    // Включаем временный спуф платформы (Nutaku -> Steamworks), чтобы игра прочитала ffs.neko
+    g_SpoofPlatformForAssets = true;
     void* result = oCreateAssetEnv(__this, assetsUrl, staticContentUrl, method);
+    g_SpoofPlatformForAssets = false;
 
     // Логируем итоговые URL ассетов из AssetEnvironmentSettings (+0x10 и +0x18), чтобы убедиться в смене ветки
     if (result != nullptr) {
@@ -532,7 +544,7 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
         else {
             LogToFile(L"[Mabu-rabu] ERROR: Failed to hook %hs.%hs | Create: %d, Enable: %d", cls, method, stCreate, stEnable);
         }
-        };
+    };
 
     // Теперь можно безопасно искать сколь угодно много классов и методов по именам!
     HookIL2CPP("Assets.Platform", "BundleConfiguration", "get_GamePlatform", &hkBundleGetGamePlatform, reinterpret_cast<void**>(&oBundleGetGamePlatform));
@@ -563,7 +575,7 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
     if (rvaRefreshViewer != 0)
         CreateAndEnableHook(L"CharacterIllustViewerController.Refresh", base, rvaRefreshViewer, &hkRefreshIllustViewer, reinterpret_cast<void**>(&oRefreshIllustViewer));
 
-    //4. цензура
+    //4. цензура    
     HookIL2CPP(
         "nested:MessagePack",
         "GeneratedMessagePackResolver.Assets.Configuration.RuntimeConfigurationFormatter",
@@ -571,7 +583,7 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
         &hkRuntimeDeserialize,
         reinterpret_cast<void**>(&oRuntimeDeserialize),
         2
-    );
+    );    
 
     //5 Lab circle annihilation cannon
     //In the name of clean screenshots
