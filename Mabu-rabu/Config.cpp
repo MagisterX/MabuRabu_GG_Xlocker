@@ -89,7 +89,10 @@ static void CreateDefaultConfig(const std::wstring& iniPath) {
             "\r\n"
             "; Enable debug logging to MabuRabu_GG_Xlocker_Log.txt (0 = disabled, 1 = enabled)\r\n"
             "; Most users don't need that\r\n"
-            "EnableLog=0\r\n";
+            "EnableLog=0\r\n"
+            "\r\n"
+            "; Mosaic (0 = do nothing, 1 = force disable)\r\n"
+            "MosaLina=0\r\n";
 
 
         DWORD bytesWritten = 0;
