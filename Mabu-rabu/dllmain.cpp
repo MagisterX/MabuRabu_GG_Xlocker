@@ -735,7 +735,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         RotateLogFile();
 
         LoadConfig();
-        EnsureFfsNekoExists();
+        EnsureFfsNekoExists(exePath);
         LogToFile(L"[Mabu-rabu] DLL_PROCESS_ATTACH in game process. Hooking LoadLibraryExW...");
 
         MH_Initialize();

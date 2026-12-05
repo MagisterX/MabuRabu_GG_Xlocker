@@ -55,7 +55,7 @@ struct ModConfig {
 
 inline ModConfig g_Config;
 
-void EnsureFfsNekoExists();
+void EnsureFfsNekoExists(wchar_t* exePath);
 void LoadConfig();
 void RotateLogFile();
 void LogToFile(const wchar_t* format, ...);
