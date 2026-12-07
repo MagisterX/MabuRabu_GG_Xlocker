@@ -219,18 +219,12 @@ int ToBundleType(GamePlatform platform) {
 }
 
 //хук на лого эролбаа
-typedef void(__fastcall* tFloatingBtnSetVisible)(void* __this, bool visible, const void* method);
-tFloatingBtnSetVisible oFloatingBtnSetVisible = nullptr;
-
 typedef void(__fastcall* tFloatingBtnShowEdge)(void* __this, int fromState, const void* method);
 tFloatingBtnShowEdge oFloatingBtnShowEdge = nullptr;
 
 void __fastcall hkFloatingBtnShowEdge(void* __this, int fromState, const void* method) {
     if (g_Config.DisableLabsLogo) {
         LogToFile(L"[Mabu-rabu] Blocking Erolabs floating button (ShowAtEdge)");
-        if (oFloatingBtnSetVisible) {
-            oFloatingBtnSetVisible(__this, false, nullptr);
-        }
         return;
     }
     oFloatingBtnShowEdge(__this, fromState, method);
