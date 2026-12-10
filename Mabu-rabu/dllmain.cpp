@@ -339,12 +339,6 @@ void* __fastcall hkRuntimeDeserialize(void* __this, void* reader, void* options,
             *pIsRated = target;
             LogToFile(L"[Mabu-rabu] [X-patch / rc.neko] Patching IsRated: %d -> %d", (int)orig, (int)target);
         }
-        // 2-й вызов = ffs.neko (управляется FullPatch)
-        else if (callIndex == 2 && g_Config.FullPatch != ForceMode::Default) {
-            bool target = (g_Config.FullPatch == ForceMode::ForceEnable);
-            *pIsRated = target;
-            LogToFile(L"[Mabu-rabu] [FullPatch / ffs.neko] Patching IsRated: %d -> %d", (int)orig, (int)target);
-        }
     }
 
     return runtimeObj;
@@ -466,29 +460,74 @@ static inline const wchar_t* GetIl2CppStringPtr(void* il2cppStr) {
     return reinterpret_cast<const wchar_t*>(reinterpret_cast<uintptr_t>(il2cppStr) + 0x14);
 }
 
+typedef bool(__fastcall* tFileExists)(void* path, const void* method);
+tFileExists oFileExists = nullptr;
+
+bool __fastcall hkFileExists(void* path, const void* method) {
+    if (path != nullptr) {
+        const wchar_t* pathStr = GetIl2CppStringPtr(path);
+        if (wcsstr(pathStr, L"ffs.neko") != nullptr) {
+            LogToFile(L"[Mabu-rabu] [AssetEnv] Spoofing File.Exists -> true for: %s", pathStr);
+            return true;
+        }
+    }
+    return oFileExists(path, method);
+}
+
+// 2. Хук на System.IO.File.ReadAllBytes(string path)
+typedef void* (__fastcall* tFileReadAllBytes)(void* path, const void* method);
+tFileReadAllBytes oFileReadAllBytes = nullptr;
+
+void* __fastcall hkFileReadAllBytes(void* path, const void* method) {
+    if (path != nullptr && wcsstr(GetIl2CppStringPtr(path), L"ffs.neko") != nullptr) {
+        static HMODULE hMod = GetModuleHandleA("GameAssembly.dll");
+        static auto il2cpp_get_corlib = reinterpret_cast<void* (*)()>(GetProcAddress(hMod, "il2cpp_get_corlib"));
+        static auto il2cpp_class_from_name = reinterpret_cast<void* (*)(void*, const char*, const char*)>(GetProcAddress(hMod, "il2cpp_class_from_name"));
+        static auto il2cpp_array_new = reinterpret_cast<void* (*)(void*, uintptr_t)>(GetProcAddress(hMod, "il2cpp_array_new"));
+
+        void* byteClass = il2cpp_class_from_name(il2cpp_get_corlib(), "System", "Byte");
+        void* arr = il2cpp_array_new(byteClass, 2);
+
+        uint8_t* data = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(arr) + 0x20);
+        data[0] = 0x91;
+        data[1] = (g_Config.FullPatch == ForceMode::ForceEnable) ? 0xC3 : 0xC2;
+
+        LogToFile(L"[Mabu-rabu] [AssetEnv] Spoofed ReadAllBytes ffs.neko -> 91 %02X", data[1]);
+        return arr;
+    }
+    return oFileReadAllBytes(path, method);
+}
+
 void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticContentUrl, const void* method) {
     LogToFile(L"[Mabu-rabu] Triggered: EnvironmentService.CreateAssetEnvironmentSettings");
 
-    if (g_Config.FullPatch != ForceMode::Default && __this != nullptr) {
-        // Поле private readonly IApplicationConfiguration configuration лежит по смещению +0x10 в EnvironmentService
-        uintptr_t appConfig = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(__this) + 0x10);
-        if (appConfig != 0) {
-            // Поле <GameRating>k__BackingField лежит по смещению +0x40 (0 = Normal, 1 = Rated)
-            int* pGameRating = reinterpret_cast<int*>(appConfig + 0x40);
-            int targetRating = (g_Config.FullPatch == ForceMode::ForceEnable) ? 1 : 0;
+    static HMODULE hGameAssembly = GetModuleHandleA("GameAssembly.dll");
+    void* pFileExists = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "Exists", 1);
+    void* pReadAllBytes = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "ReadAllBytes", 1);
 
-            if (*pGameRating != targetRating) {
-                LogToFile(L"[Mabu-rabu] [FullPatch] Patching ApplicationConfiguration.GameRating (0x%p + 0x40): %d -> %d",
-                    reinterpret_cast<void*>(appConfig), *pGameRating, targetRating);
-                *pGameRating = targetRating;
-            }
-        }
+    bool hookedExists = false;
+    bool hookedRead = false;
+
+    if (pFileExists && MH_CreateHook(pFileExists, &hkFileExists, reinterpret_cast<void**>(&oFileExists)) == MH_OK) {
+        hookedExists = (MH_EnableHook(pFileExists) == MH_OK);
     }
-
-    // Включаем временный спуф платформы (Nutaku -> Steamworks), чтобы игра прочитала ffs.neko
+    if (pReadAllBytes && MH_CreateHook(pReadAllBytes, &hkFileReadAllBytes, reinterpret_cast<void**>(&oFileReadAllBytes)) == MH_OK) {
+        hookedRead = (MH_EnableHook(pReadAllBytes) == MH_OK);
+    }
     g_SpoofPlatformForAssets = true;
+    // Вызываем оригинал (игра сама увидит ffs.neko, прочитает наши байты и пойдет по нужной ветке)
     void* result = oCreateAssetEnv(__this, assetsUrl, staticContentUrl, method);
     g_SpoofPlatformForAssets = false;
+
+    // Сразу сносим оба системных хука
+    if (hookedExists) {
+        MH_DisableHook(pFileExists);
+        MH_RemoveHook(pFileExists);
+    }
+    if (hookedRead) {
+        MH_DisableHook(pReadAllBytes);
+        MH_RemoveHook(pReadAllBytes);
+    }
 
     // Логируем итоговые URL ассетов из AssetEnvironmentSettings (+0x10 и +0x18), чтобы убедиться в смене ветки
     if (result != nullptr) {
@@ -729,7 +768,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         RotateLogFile();
 
         LoadConfig();
-        EnsureFfsNekoExists(exePath);
         LogToFile(L"[Mabu-rabu] DLL_PROCESS_ATTACH in game process. Hooking LoadLibraryExW...");
 
         MH_Initialize();

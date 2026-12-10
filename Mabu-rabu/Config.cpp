@@ -11,50 +11,6 @@ static std::wstring GetBaseDir() {
     return (pos != std::wstring::npos) ? dir.substr(0, pos + 1) : L"";
 }
 
-//forcing data change without this stupid file is insanely complicated
-//so.... we create one and then hook function that will read it
-void EnsureFfsNekoExists(wchar_t* exePath) {
-    if (g_Config.FullPatch == ForceMode::Default) {
-        return;
-    }
-    wchar_t baseDir[MAX_PATH];
-    wcscpy_s(baseDir, exePath);
-
-    // »щем последнюю точку (перед "exe") и обрубаем строку пр€мо по ней
-    wchar_t* ext = wcsrchr(baseDir, L'.');
-    if (ext != nullptr) {
-        *ext = L'\0';
-    }
-
-    wchar_t ffsPath[MAX_PATH];
-    swprintf_s(ffsPath, L"%s_Data\\StreamingAssets\\ffs.neko", baseDir);
-
-    if (GetFileAttributesW(ffsPath) != INVALID_FILE_ATTRIBUTES) {
-        return;
-    }
-
-    HANDLE hFile = CreateFileW(
-        ffsPath,
-        GENERIC_WRITE,
-        0,
-        nullptr,
-        CREATE_NEW,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr
-    );
-
-    if (hFile != INVALID_HANDLE_VALUE) {
-        const BYTE defaultFalseData[] = { 0x91, 0xC3 }; // MessagePack: [true]
-        DWORD bytesWritten = 0;
-        WriteFile(hFile, defaultFalseData, sizeof(defaultFalseData), &bytesWritten, nullptr);
-        CloseHandle(hFile);
-        LogToFile(L"[Mabu-rabu] [FullPatch] Created default ffs.neko (0x91 0xC3) at: %s", ffsPath);
-    }
-    else {
-        LogToFile(L"[Mabu-rabu] [FullPatch] ERROR: Failed to create ffs.neko! GetLastError: %lu", GetLastError());
-    }
-}
-
 static std::wstring GetLogPath() {
     return GetBaseDir() + L"MabuRabu_GG_Xlocker_Log.txt";
 }
