@@ -57,6 +57,12 @@
     <ClInclude Include="..\MinHook\buffer.h">
       <Filter>Файлы заголовков\MinHook</Filter>
     </ClInclude>
+    <ClInclude Include="johrenBridge.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="Utils.h">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp">
@@ -82,6 +88,12 @@
     </ClCompile>
     <ClCompile Include="..\MinHook\trampoline.c">
       <Filter>Исходные файлы\MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="johrenBridge.cpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClCompile>
+    <ClCompile Include="Utils.cpp">
+      <Filter>Исходные файлы</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
