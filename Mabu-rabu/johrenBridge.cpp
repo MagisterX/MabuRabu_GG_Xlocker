@@ -28,6 +28,8 @@
 #pragma comment(lib, "crypt32.lib")
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 
 namespace JohrenBridge {
 
@@ -69,7 +71,7 @@ namespace JohrenBridge {
             il.method_get_param_count && il.object_new && il.object_unbox &&
             il.object_get_class && il.string_new && il.string_chars &&
             (il.class_from_il2cpp_type || il.type_get_class_or_element_class);
-        if (!ok) LogToFile(L"[Johren] CRITICAL: не все il2cpp_* экспорты найдены Ч мост отключЄн.");
+        if (!ok) LogToFile(L"[Johren] CRITICAL: not all il2cpp_* exports found Ч bridge disabled.");
         return ok;
     }
 
@@ -111,7 +113,7 @@ namespace JohrenBridge {
 
     void EnterJohrenPhase() {
         g_JohrenPhase.store(true, std::memory_order_release);
-        LogToFile(L"[Johren] Johren phase ON: app-платформа -> Johren, ассеты остаютс€ нативными.");
+        LogToFile(L"[Johren] Johren phase ON: app-платформа -> Johren, assets remains native.");
     }
 
     typedef void* (__fastcall* tGetStr)(void* __this, const void* method);
@@ -215,15 +217,15 @@ namespace JohrenBridge {
     static int32_t ResolveEnumLiteral(void* enumClass, const char* name, int32_t fallback) {
         if (!enumClass) return fallback;
         void* f = il.class_get_field_from_name(enumClass, name);
-        if (!f) { LogToFile(L"[Johren] WARN: enum literal '%hs' не найден, беру %d.", name, fallback); return fallback; }
+        if (!f) { LogToFile(L"[Johren] WARN: enum literal '%hs' not found, using %d.", name, fallback); return fallback; }
         uint32_t align = 0;
         int32_t size = il.class_value_size(enumClass, &align);
         int32_t v = 0;
         if ((size == 1 || size == 2 || size == 4) && ReadLiteralRaw(f, size, &v) && v >= 0 && v <= 64) {
-            LogToFile(L"[Johren] %hs = %d (из метаданных)", name, v);
+            LogToFile(L"[Johren] %hs = %d (from metadata)", name, v);
             return v;
         }
-        LogToFile(L"[Johren] WARN: значение '%hs' прочитать не удалось, беру %d.", name, fallback);
+        LogToFile(L"[Johren] WARN: failed to read value '%hs', using %d.", name, fallback);
         return fallback;
     }
 
@@ -655,10 +657,14 @@ namespace JohrenBridge {
 
     void StartJohrenTokenMint(HMODULE hGA) {
         static bool started = false;
+        static bool loggedSkip = false;
         if (started) return;
         if (g_UserId.empty() || g_ConsumerKey.empty() || g_ConsumerSecret.empty() || g_BaseUrl.empty()) {
-            LogToFile(L"[Johren][Mint] SKIP: userId=%zu, ck=%zu, cs=%zu, baseUrl=%zu",
-                g_UserId.size(), g_ConsumerKey.size(), g_ConsumerSecret.size(), g_BaseUrl.size());
+            if (!loggedSkip) {
+                loggedSkip = true;
+                LogToFile(L"[Johren][Mint] SKIP: userId=%zu, ck=%zu, cs=%zu, baseUrl=%zu",
+                    g_UserId.size(), g_ConsumerKey.size(), g_ConsumerSecret.size(), g_BaseUrl.size());
+            }
             return;
         }
         started = true;
@@ -701,22 +707,58 @@ namespace JohrenBridge {
             LogToFile(L"[Johren][Dump] req1.ToString():\n%s", wDump ? wDump : L"<null>");
         }
         fnSendRequest(req1, miSendRequest);
-        LogToFile(L"[Johren][Mint] ќтправлен User.St через Best.HTTP (userId=%hs)", g_UserId.c_str());
+        LogToFile(L"[Johren][Mint] Send User.St through Best.HTTP (userId=%hs)", g_UserId.c_str());
+    }
+
+    static void* g_PendingSignInSource = nullptr;
+    static int16_t g_PendingSignInToken = 0;
+
+    static void ResumeTitleSignIn() {
+        LogToFile(L"[Johren][TCS] JWT ready Ч starting SignInIfEnable...");
+
+        if (g_TitleController && oSignInIfEnable) {
+            uint8_t retBuf[32] = { 0 };
+            oSignInIfEnable(retBuf, g_TitleController, miSignInIfEnable);
+
+            void* src = *reinterpret_cast<void**>(retBuf);
+            int16_t tok = *reinterpret_cast<int16_t*>(retBuf + 8);
+
+            if (src) {
+                g_PendingSignInSource = src;
+                g_PendingSignInToken = tok;
+                LogToFile(L"[Johren][TCS] Waiting for SignInIfEnable to complete (src=%p, tok=%d)...", src, tok);
+                return;
+            }
+        }
+
+        if (g_TitleTcs && miTitleTcsTrySetResult) {
+            using tTrySetResult = bool(__fastcall*)(void* __this, const void* method);
+            auto fnSet = reinterpret_cast<tTrySetResult>(MethodPointer(miTitleTcsTrySetResult));
+            if (fnSet) fnSet(g_TitleTcs, miTitleTcsTrySetResult);
+            g_TitleTcs = nullptr;
+        }
     }
 
     bool HandleJohrenMintResponse(HMODULE hGA, void* ownerReq, const std::string& responseText) {
         if (!ownerReq) return false;
+
         if (ownerReq == g_UserStReq) {
             g_UserStReq = nullptr;
             std::string st = ExtractJsonField(responseText, "st");
             if (st.empty()) {
                 LogToFile(L"[Johren][Mint] ERROR User.St: %.200hs", responseText.c_str());
+                g_LoginErrorPrompt = "<color=#D32F2F>Session error (User.St). Try again.</color>";
+                g_ShowSignInError.store(true, std::memory_order_release);
                 return true;
             }
+
             const char* urlMk = "https://" "osapi.johren.net/gadgets/makeRequest";
             std::string authHeader = SignOAuth2Legged(urlMk);
             if (authHeader.empty()) return true;
+
+            while (!g_BaseUrl.empty() && g_BaseUrl.back() == '/') g_BaseUrl.pop_back();
             std::string callbackUrl = g_BaseUrl + "/api/Account/Johren/auth";
+
             std::string form =
                 "name=&url=" + UrlEncode(callbackUrl) +
                 "&httpMethod=POST" +
@@ -726,16 +768,18 @@ namespace JohrenBridge {
                 "&st=" + st +
                 "&contentType=JSON&numEntries=3&getSummaries=false&signOwner=true&signViewer=true" +
                 "&container=johren&bypassSpecCache=&getFullHeaders=false&oauthState=";
+
             void* req2 = fnCreatePost(il.string_new(urlMk), miCreatePost);
             if (req2 && AttachPostBody(hGA, req2, form)) {
                 fnSetHeader(req2, il.string_new("Content-Type"), il.string_new("application/x-www-form-urlencoded"), miSetHeader);
                 fnSetHeader(req2, il.string_new("Authorization"), il.string_new(authHeader.c_str()), miSetHeader);
                 g_MakeRequestReq = req2;
                 fnSendRequest(req2, miSendRequest);
-                LogToFile(L"[Johren][Mint] ѕолучен st (len=%zu) -> отправлен gadgets/makeRequest", st.size());
+                LogToFile(L"[Johren][Mint] Received st (len=%zu) -> sent gadgets/makeRequest", st.size());
             }
             return true;
         }
+
         if (ownerReq == g_MakeRequestReq) {
             g_MakeRequestReq = nullptr;
             size_t bracePos = responseText.find('{');
@@ -749,22 +793,29 @@ namespace JohrenBridge {
                 g_AuthIsSuccess = authData.isSuccess;
                 g_AuthIsMaintenance = authData.isMaintenance;
                 SaveFreshJwtToSessionFile(authData.jwt);
+
+                g_CloseSignInWindow.store(true, std::memory_order_release);
+                ResumeTitleSignIn();
+
                 LogToFile(L"[Johren][Mint] SUCCESS: JWT (len=%zu), WorldId=%lld, UserCode=%hs, IsSuccess=%d, IsMaintenance=%d",
                     g_Jwt.size(), authData.worldId, authData.userCode.c_str(), authData.isSuccess, authData.isMaintenance);
             }
             else {
                 LogToFile(L"[Johren][Mint] ERROR makeRequest (bodyLen=%zu): %.200hs", innerBody.size(), responseText.c_str());
+                g_LoginErrorPrompt = "<color=#D32F2F>Server auth failed. Try again.</color>";
+                g_ShowSignInError.store(true, std::memory_order_release);
             }
-
             return true;
         }
+
         return false;
     }
+
 
     static bool LoadSession() {
         std::wstring path = DllDirectory() + L"johren_session.txt";
         std::ifstream f(path, std::ios::binary);
-        if (!f) { LogToFile(L"[Johren] johren_session.txt не найден р€дом с DLL Ч мост отключЄн."); return false; }
+        if (!f) { LogToFile(L"[Johren] johren_session.txt not found next to DLL Ч bridge disabled."); return true; }
         std::stringstream ss; ss << f.rdbuf();
         std::string text = ss.str();
         if (text.size() >= 3 && (uint8_t)text[0] == 0xEF && (uint8_t)text[1] == 0xBB && (uint8_t)text[2] == 0xBF)
@@ -795,13 +846,13 @@ namespace JohrenBridge {
         bool hasSdkCreds = !g_UserId.empty() && !g_ConsumerKey.empty() && !g_ConsumerSecret.empty();
 
         if (g_BaseUrl.empty() || (!hasJwt && !hasSdkCreds)) {
-            LogToFile(L"[Johren] ¬ сессии нет BaseUrl или ключей входа (JWT/SDK) Ч мост отключЄн.");
-            return false;
+            LogToFile(L"[Johren] No ready JWT in session (BaseUrl='%hs') - waiting for manual input via UI.", g_BaseUrl.c_str());
+            return true; // пропускаем дальше до UI-хуков
         }
 
         if (hasJwt && (g_Jwt.compare(0, 3, "eyJ") != 0 || g_Jwt.find('.') == std::string::npos ||
             g_Jwt.find('.') == g_Jwt.rfind('.'))) {
-            LogToFile(L"[Johren] izanamiAccessToken не похож на JWT (len=%zu) Ч игнорирую его.", g_Jwt.size());
+            LogToFile(L"[Johren] izanamiAccessToken does not look like a JWT (len=%zu) - ignoring it.", g_Jwt.size());
             g_Jwt.clear();
             if (!hasSdkCreds) return false;
         }
@@ -811,7 +862,7 @@ namespace JohrenBridge {
         if (wlen) MultiByteToWideChar(CP_UTF8, 0, g_BaseUrl.c_str(), -1, &g_BaseUrlW[0], wlen);
 
         // “окен Ч живой ключ аккаунта, в лог не пишем никогда.
-        LogToFile(L"[Johren] —есси€ загружена: BaseUrl=%hs, jwtLen=%zu", g_BaseUrl.c_str(), g_Jwt.size());
+        LogToFile(L"[Johren] Session loaded: BaseUrl=%hs, jwtLen=%zu", g_BaseUrl.c_str(), g_Jwt.size());
         g_RegionW = ExtractRegion(g_BaseUrlW);
         return true;
     }
@@ -837,7 +888,7 @@ namespace JohrenBridge {
         if (!ctor) return;
         void* exc = nullptr;
         il.runtime_invoke(ctor, obj, nullptr, &exc);
-        if (exc) LogToFile(L"[Johren] WARN: .ctor бросил исключение, пол€ будут выставлены вручную.");
+        if (exc) LogToFile(L"[Johren] WARN: .ctor threw an exception, fields will be set manually.");
     }
 
     static void* BuildAuthResult() {
@@ -877,29 +928,29 @@ namespace JohrenBridge {
 
     static bool PrepareAuthTypes(void* mSignIn) {
         if (il.method_get_param_count(mSignIn) != 0) {
-            LogToFile(L"[Johren] TrySignInAsync имеет аргументы Ч сигнатура хука не совпадЄт, откат.");
+            LogToFile(L"[Johren] TrySignInAsync has arguments - hook signature will not match, rolling back.");
             return false;
         }
         void* uniTask = ClassOfType(il.method_get_return_type(mSignIn));
         if (!uniTask || !il.class_is_valuetype(uniTask)) {
-            LogToFile(L"[Johren] ¬озврат TrySignInAsync не €вл€етс€ struct Ч откат.");
+            LogToFile(L"[Johren] TrySignInAsync return type is not a struct - rolling back.");
             return false;
         }
         uint32_t align = 0;
         g_UniTaskSize = il.class_value_size(uniTask, &align);
-        LogToFile(L"[Johren] ¬озврат: %hs, size=%d", il.class_get_name ? il.class_get_name(uniTask) : "?", g_UniTaskSize);
+        LogToFile(L"[Johren] Return type: %hs, size=%d", il.class_get_name ? il.class_get_name(uniTask) : "?", g_UniTaskSize);
         if (g_UniTaskSize <= 8) {
             // <=8 байт MSVC x64 возвращает в RAX, а не через скрытый sret-указатель.
-            LogToFile(L"[Johren] struct <=8 байт: ABI не sret, наша сигнатура неверна Ч откат.");
+            LogToFile(L"[Johren] struct <=8 bytes: ABI is not sret, our signature is invalid - rolling back.");
             return false;
         }
         void* fResult = FindField(uniTask, "result");
         if (!fResult) {
-            LogToFile(L"[Johren] ” UniTask<T> нет пол€ 'result' Ч синхронна€ инъекци€ невозможна, откат.");
+            LogToFile(L"[Johren] UniTask<T> has no 'result' field - synchronous injection impossible, rolling back.");
             return false;
         }
         g_AuthResultClass = ClassOfField(fResult);
-        if (!g_AuthResultClass) { LogToFile(L"[Johren] Ќе удалось вычислить тип AuthResult Ч откат."); return false; }
+        if (!g_AuthResultClass) { LogToFile(L"[Johren] Failed to resolve AuthResult type - rolling back."); return false; }
 
         g_ArIsValue = il.class_is_valuetype(g_AuthResultClass);
         g_ArSize = g_ArIsValue ? il.class_value_size(g_AuthResultClass, &align) : (int32_t)sizeof(void*);
@@ -908,11 +959,11 @@ namespace JohrenBridge {
         // ≈сли сборка отдаЄт их с заголовком Ч компенсируем и пишем об этом в лог.
         int32_t off = il.field_get_offset(fResult);
         if (off + g_ArSize > g_UniTaskSize && off >= 0x10 && (off - 0x10) + g_ArSize <= g_UniTaskSize) {
-            LogToFile(L"[Johren] ќффсеты valuetype с заголовком объекта Ч компенсирую -0x10.");
+            LogToFile(L"[Johren] Valuetype offsets include object header Ч compensating -0x10.");
             off -= 0x10;
         }
         if (off < 0 || off + g_ArSize > g_UniTaskSize) {
-            LogToFile(L"[Johren] ќффсет result (%d) не влезает в UniTask (%d) Ч откат.", off, g_UniTaskSize);
+            LogToFile(L"[Johren] Offset result (%d) does not fit in UniTask (%d) Ч rolling back.", off, g_UniTaskSize);
             return false;
         }
         g_OffResult = off;
@@ -923,21 +974,21 @@ namespace JohrenBridge {
         g_fArIsMaintenance = FindField(g_AuthResultClass, "IsMaintenance");
         g_fArPrologue = FindField(g_AuthResultClass, "IsPrologueClear");
         if (!g_fArToken || !g_fArIsSuccess || !g_fArWorldId) {
-            LogToFile(L"[Johren] ¬ AuthResult нет Token/IsSuccess/WorldId Ч откат.");
+            LogToFile(L"[Johren] AuthResult is missing Token/IsSuccess/WorldId Ч rolling back.");
             return false;
         }
-        if (!g_fArPrologue) LogToFile(L"[Johren] WARN: IsPrologueClear не найден, титульник может играть интро новичка.");
+        if (!g_fArPrologue) LogToFile(L"[Johren] WARN: IsPrologueClear not found, title screen may play the newcomer intro.");
 
         g_AccountTokenClass = ClassOfField(g_fArToken);
-        if (!g_AccountTokenClass) { LogToFile(L"[Johren] Ќе вычислен тип AccountToken Ч откат."); return false; }
+        if (!g_AccountTokenClass) { LogToFile(L"[Johren] Failed to resolve AccountToken type Ч rolling back."); return false; }
         g_TokIsValue = il.class_is_valuetype(g_AccountTokenClass);
         g_fTokValue = FindField(g_AccountTokenClass, "Value");
         g_fTokType = FindField(g_AccountTokenClass, "Type");
         g_fTokMaint = FindField(g_AccountTokenClass, "IsMaintenance");
-        if (!g_fTokValue) { LogToFile(L"[Johren] ¬ AccountToken нет Value Ч откат."); return false; }
+        if (!g_fTokValue) { LogToFile(L"[Johren] AccountToken is missing Value Ч rolling back."); return false; }
         if (g_fTokType) g_AccessTokenType = ResolveEnumLiteral(ClassOfField(g_fTokType), "AccessToken", 0);
 
-        LogToFile(L"[Johren] “ипы OK: AuthResult=%hs(%d), AccountToken=%hs, result@0x%X",
+        LogToFile(L"[Johren] Types OK: AuthResult=%hs(%d), AccountToken=%hs, result@0x%X",
             il.class_get_name ? il.class_get_name(g_AuthResultClass) : "?", g_ArSize,
             il.class_get_name ? il.class_get_name(g_AccountTokenClass) : "?", g_OffResult);;
         return true;
@@ -949,19 +1000,113 @@ namespace JohrenBridge {
 
     static int g_BaseUrlCalls = 0;
 
-    using tJohrenCtor = void(__fastcall*)(void* __this, void* apiClient, const void* method);
-    using tJohrenTrySignIn = void* (__fastcall*)(void* __ret, void* __this, const void* method);
+    // ------------------------------------------------------- UI-логин (SignInComponent)
+    static void* g_EntryProcess = nullptr;
+    static void* g_GameNavigator = nullptr;
+    static void* fnOpenSignInWindow3 = nullptr;
+    static void* miOpenSignInWindow3 = nullptr;
+    static void* fnTmpGetText = nullptr;
+    static void* miTmpGetText = nullptr;
+    static int32_t offEmailField = -1;
+    static int32_t offPassField = -1;
+    static int32_t offBodyField = -1;
+    static void* fnTmpSetText = nullptr;
+    static void* miTmpSetText = nullptr;
 
-    static tJohrenCtor      fnJohrenCtor = nullptr;
-    static tJohrenTrySignIn fnJohrenTrySignIn = nullptr;
-    static void* clsJohrenAndroid = nullptr;
+    using tEntryCtor = void(__fastcall*)(void* __this, void* a1, void* a2, void* a3, void* a4, void* a5,
+        void* a6, void* a7, void* a8, void* a9, void* a10, void* a11, void* a12,
+        void* a13, void* a14, void* a15, void* a16, void* a17, void* a18, const void* method);
+    static tEntryCtor oEntryCtor = nullptr;
+
+    using tOpenSignIn3 = void* (__fastcall*)(void* __ret, void* navigator, void* title, void* body, const void* method);
+    using tTmpGetText = void* (__fastcall*)(void* __this, const void* method);
+
+    using tSignInBtnClick = void(__fastcall*)(void* __this, int32_t btnType, const void* method);
+    static tSignInBtnClick oSignInBtnClick = nullptr;
+
+    static bool g_WaitingManualLogin = false;
+
+
+    static void PinObjectForever(void* obj) {
+        if (!obj || !il.runtime_invoke) return;
+        const char* nsInterop[] = { "System.Runtime.InteropServices" };
+        void* kGcHandle = FindClass("GCHandle", nsInterop, 1);
+        void* mAlloc = FindMethod(kGcHandle, "Alloc", 1);
+        if (mAlloc) {
+            void* args[1] = { obj };
+            void* exc = nullptr;
+            il.runtime_invoke(mAlloc, nullptr, args, &exc);
+        }
+    }
+
+    // —оздаЄм обычный не-generic UniTaskCompletionSource и пишем его Task в outUniTaskBuf
+    static bool CreatePendingPlainUniTask(void* outUniTaskBuf) {
+        static void* clsPlainTcs = nullptr;
+        static void* miGetTask = nullptr;
+
+        if (!clsPlainTcs) {
+            const char* nsTask[] = { "Cysharp.Threading.Tasks" };
+            clsPlainTcs = FindClass("UniTaskCompletionSource", nsTask, 1);
+            if (!clsPlainTcs) {
+                LogToFile(L"[Johren][TCS] ERROR: UniTaskCompletionSource class not found");
+                return false;
+            }
+            miGetTask = FindMethod(clsPlainTcs, "get_Task", 0);
+            miTitleTcsTrySetResult = FindMethod(clsPlainTcs, "TrySetResult", 0);
+            LogToFile(L"[Johren][TCS] Plain UniTaskCompletionSource=%p (get_Task=%p, set=%p)",
+                clsPlainTcs, miGetTask, miTitleTcsTrySetResult);
+        }
+
+        if (!clsPlainTcs || !miGetTask) return false;
+
+        g_TitleTcs = il.object_new(clsPlainTcs);
+        if (!g_TitleTcs) return false;
+        RunDefaultCtor(clsPlainTcs, g_TitleTcs);
+        PinObjectForever(g_TitleTcs);
+
+        using tGetTask = void* (__fastcall*)(void* __ret, void* __this, const void* method);
+        auto fnGetTask = reinterpret_cast<tGetTask>(MethodPointer(miGetTask));
+        if (!fnGetTask) return false;
+
+        fnGetTask(outUniTaskBuf, g_TitleTcs, miGetTask);
+        return true;
+    }
+
+    // ’ук на TitleController.SignInIfEnable()
+    void* __fastcall hkSignInIfEnable(void* __ret, void* __this, const void* method) {
+        g_TitleController = __this;
+
+        if (g_Jwt.empty()) {
+            if (g_GameNavigator && fnOpenSignInWindow3 && !g_WaitingManualLogin) {
+                g_WaitingManualLogin = true;
+                LogToFile(L"[Johren][UI] SignInIfEnable: token is empty, opening login window...");
+
+                uint8_t dummyTask[64] = { 0 };
+                reinterpret_cast<tOpenSignIn3>(fnOpenSignInWindow3)(
+                    dummyTask,
+                    g_GameNavigator,
+                    il.string_new("Johren Login"),
+                    il.string_new("Enter your Johren account credentials"),
+                    miOpenSignInWindow3
+                    );
+            }
+
+            if (__ret && CreatePendingPlainUniTask(__ret)) {
+                LogToFile(L"[Johren][TCS] SignInIfEnable paused (tcs=%p)", g_TitleTcs);
+                return __ret;
+            }
+        }
+
+        return oSignInIfEnable(__ret, __this, method);
+    }
+
 
     void* __fastcall hkTrySignInAsync(void* __ret, void* __this, const void* method) {
         JohrenBridge::EnterJohrenPhase();
         if (!__ret || !g_Ready) return oTrySignInAsync(__ret, __this, method);
 
         if (g_BaseUrlCalls == 0)
-            LogToFile(L"[Johren] WARN: get_BaseUrl ни разу не вызван Ч база URL берЄтс€ не из этого геттера.");
+            LogToFile(L"[Johren] WARN: get_BaseUrl was never called Ч base URL is not retrieved from this getter.");
 
         void* ar = BuildAuthResult();
         if (!ar) return oTrySignInAsync(__ret, __this, method);
@@ -993,11 +1138,286 @@ namespace JohrenBridge {
         return il.string_new(g_BaseUrl.c_str());
     }
 
+    // ------------------------------------------------------- ƒиспетчер в главный поток Unity
+
+    static void* fnTimeDeltaTime = nullptr;
+    static void* fnAppQuit = nullptr;
+    static void* miAppQuit = nullptr;
+
+    // ћинимальный HTTP-клиент с сохранением кук в рамках hSession
+    static std::string WinHttpSimple(HINTERNET hSession, const wchar_t* verb, const wchar_t* path, const std::string& body = "") {
+        HINTERNET hConn = WinHttpConnect(hSession, L"www.johren.games", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (!hConn) return "";
+        HINTERNET hReq = WinHttpOpenRequest(hConn, verb, path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        std::string resp;
+        if (hReq) {
+            const wchar_t* hdr = body.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : L"Content-Type: application/x-www-form-urlencoded\r\n";
+            if (WinHttpSendRequest(hReq, hdr, -1L, (LPVOID)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
+                WinHttpReceiveResponse(hReq, nullptr)) {
+                DWORD sz = 0;
+                while (WinHttpQueryDataAvailable(hReq, &sz) && sz > 0) {
+                    size_t off = resp.size();
+                    resp.resize(off + sz);
+                    DWORD read = 0;
+                    WinHttpReadData(hReq, &resp[off], sz, &read);
+                    resp.resize(off + read);
+                }
+            }
+            WinHttpCloseHandle(hReq);
+        }
+        WinHttpCloseHandle(hConn);
+        return resp;
+    }
+
+    // –асшифровка result-блоба (URL-decode -> Base64 -> AES-128-CBC без паддинга)
+    static std::string DecryptJohrenBlob(const std::string& rawBlob, const std::string& secret) {
+        std::string b64;
+        for (size_t i = 0; i < rawBlob.size(); ++i) {
+            if (rawBlob[i] == '%' && i + 2 < rawBlob.size()) {
+                b64.push_back((char)strtol(rawBlob.substr(i + 1, 2).c_str(), nullptr, 16));
+                i += 2;
+            }
+            else if (rawBlob[i] == '-') b64.push_back('+');
+            else if (rawBlob[i] == '_') b64.push_back('/');
+            else b64.push_back(rawBlob[i]);
+        }
+        while (b64.size() % 4) b64.push_back('=');
+
+        DWORD binLen = 0;
+        if (!CryptStringToBinaryA(b64.c_str(), 0, CRYPT_STRING_BASE64, nullptr, &binLen, nullptr, nullptr) || binLen <= 16) return "";
+        std::vector<uint8_t> bin(binLen);
+        CryptStringToBinaryA(b64.c_str(), 0, CRYPT_STRING_BASE64, bin.data(), &binLen, nullptr, nullptr);
+
+        BCRYPT_ALG_HANDLE hAlg = nullptr;
+        BCRYPT_KEY_HANDLE hKey = nullptr;
+        std::string plain;
+        if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_AES_ALGORITHM, nullptr, 0) == 0) {
+            BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_CBC, sizeof(BCRYPT_CHAIN_MODE_CBC), 0);
+            if (BCryptGenerateSymmetricKey(hAlg, &hKey, nullptr, 0, (PUCHAR)secret.data(), 16, 0) == 0) {
+                ULONG outLen = 0, ctLen = binLen - 16;
+                plain.resize(ctLen);
+                // bin[0..15] Ч IV (BCrypt перезапишет его в процессе, нам не жалко)
+                if (BCryptDecrypt(hKey, bin.data() + 16, ctLen, nullptr, bin.data(), 16, (PUCHAR)plain.data(), ctLen, &outLen, 0) != 0)
+                    plain.clear();
+                BCryptDestroyKey(hKey);
+            }
+            BCryptCloseAlgorithmProvider(hAlg, 0);
+        }
+        return plain;
+    }
+
+    // ѕроста€ проверка: есть '@', и после неЄ есть '.' с символами по кра€м
+    static bool IsValidEmailFormat(const std::wstring& email) {
+        size_t atPos = email.find(L'@');
+        if (atPos == std::wstring::npos || atPos == 0) return false;
+        size_t dotPos = email.find(L'.', atPos + 1);
+        return (dotPos != std::wstring::npos && dotPos > atPos + 1 && dotPos + 1 < email.size());
+    }
+
+    static std::atomic<bool> g_NeedMintInMainThread{ false };
+
+    static void PerformLoginWithCredentials(const std::string& email, const std::string& password) {
+        std::thread([email, password]() {
+            HINTERNET hSess = WinHttpOpen(L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0",
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (!hSess) return;
+
+            // 1.  уки + токен формы page
+            WinHttpSimple(hSess, L"GET", L"/index/verify/?backUrl=%2Fhome%2F");
+            std::string lp = WinHttpSimple(hSess, L"GET", L"/login/");
+            size_t pPos = lp.find("name=\"page\" value=\"");
+            if (pPos == std::string::npos) {
+                LogToFile(L"[Johren][UI] ERROR: field 'page' not found");     
+                WinHttpCloseHandle(hSess);
+                g_LoginErrorPrompt = "<color=#D32F2F>Connection error (page). Try again.</color>";
+                g_ShowSignInError.store(true, std::memory_order_release);
+                return;
+            }
+            pPos += 19;
+            std::string pageToken = lp.substr(pPos, lp.find('"', pPos) - pPos);
+
+            // 2. Ћогин
+            std::string form = "mailAddress=" + UrlEncode(email) + "&password=" + UrlEncode(password) +
+                "&autoLogin=1&page=" + pageToken + "&url=&scheme=&appId=";
+            WinHttpSimple(hSess, L"POST", L"/login/failed/", form);
+
+            // 3. ѕолучение и расшифровка result
+            std::string cbPage = WinHttpSimple(hSess, L"GET", L"/login/?scheme=com.johren.games.muvluvgg&appId=jrn-97029");
+            WinHttpCloseHandle(hSess);
+
+            size_t rPos = cbPage.find("result=");
+            if (rPos == std::string::npos) {
+                LogToFile(L"[Johren][UI] ERROR: Wrong email/password");
+                g_LoginErrorPrompt = "<color=#D32F2F>Wrong email/password.</color>";
+                g_ShowSignInError.store(true, std::memory_order_release);
+                return;
+            }
+            rPos += 7;
+            size_t rEnd = cbPage.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789%._-", rPos);
+            std::string decrypted = DecryptJohrenBlob(cbPage.substr(rPos, rEnd - rPos), "NzyG4_yC]sB2Cu0IKB17[$czlTZbeCSR");
+
+            std::string uid = ExtractJsonField(decrypted, "user_id");
+            if (uid.empty()) {
+                LogToFile(L"[Johren][UI] ERROR: Failed to read user_id");
+                g_LoginErrorPrompt = "<color=#D32F2F>Failed to read account ID. Try again.</color>";
+                g_ShowSignInError.store(true, std::memory_order_release);
+                return;
+            }
+
+            // 4. «аполн€ем глобалы и пишем johren_session.txt
+            g_BaseUrl = "https://api-game-eastasia.muvluv-girls-garden.com";
+            g_BaseUrlW = L"https://api-game-eastasia.muvluv-girls-garden.com";
+            g_RegionW = L"eastasia";
+            g_AppId = "jrn-97029";
+            g_ConsumerKey = "fnOquKilyqLx1AQL";
+            g_ConsumerSecret = "NzyG4_yC]sB2Cu0IKB17[$czlTZbeCSR";
+            g_UserId = uid;
+            g_OAuthToken = ExtractJsonField(decrypted, "oauth_token");
+            g_OAuthSecret = ExtractJsonField(decrypted, "oauth_token_secret");
+            g_MobileAccess = ExtractJsonField(decrypted, "mobileapi_access_token");
+            g_MobileRefresh = ExtractJsonField(decrypted, "mobileapi_refresh_token");
+
+            std::ofstream out(DllDirectory() + L"johren_session.txt", std::ios::binary | std::ios::trunc);
+            if (out) {
+                out << "BaseUrl=" << g_BaseUrl << "/\n"
+                    << "appId=" << g_AppId << "\n"
+                    << "consumerKey=" << g_ConsumerKey << "\n"
+                    << "consumerSecret=" << g_ConsumerSecret << "\n"
+                    << "userId=" << g_UserId << "\n"
+                    << "oauthToken=" << g_OAuthToken << "\n"
+                    << "oauthTokenSecret=" << g_OAuthSecret << "\n"
+                    << "mobileapiAccessToken=" << g_MobileAccess << "\n"
+                    << "mobileapiRefreshToken=" << g_MobileRefresh << "\n";
+            }
+
+            LogToFile(L"[Johren][UI] Session acquired (userId=%hs), launch mint JWT...", g_UserId.c_str());
+            g_NeedMintInMainThread.store(true, std::memory_order_release);
+            }).detach();
+    }
+
+    static void SetSignInErrorText(void* signInComp, const char* msg) {
+        if (!signInComp || offBodyField < 0 || !fnTmpSetText) return;
+        void* bodyComp = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(signInComp) + offBodyField);
+        if (bodyComp) {
+            using tTmpSetText = void(__fastcall*)(void* __this, void* textStr, const void* method);
+            reinterpret_cast<tTmpSetText>(fnTmpSetText)(bodyComp, il.string_new(msg), miTmpSetText);
+        }
+    }
+
+    // ’ук на нажатие кнопки в SignInComponent (<ProcessOnCreate>b__4_0)
+    void __fastcall hkSignInBtnClick(void* __this, int32_t btnType, const void* method) {
+        if (g_WaitingManualLogin) {
+            // Ќажали Cancel или крестик Ч закрываем окно и игру
+            if (btnType != 1) {
+                g_WaitingManualLogin = false;
+                oSignInBtnClick(__this, btnType, method);
+                if (fnAppQuit) reinterpret_cast<void(__fastcall*)(const void*)>(fnAppQuit)(miAppQuit);
+                ExitProcess(0);
+                return;
+            }
+
+            if (__this && offEmailField >= 0 && offPassField >= 0 && fnTmpGetText) {
+                void* emailComp = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(__this) + offEmailField);
+                void* passComp = *reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(__this) + offPassField);
+
+                std::wstring wEmail = emailComp ? FromIl2Cpp(reinterpret_cast<tTmpGetText>(fnTmpGetText)(emailComp, miTmpGetText)) : L"";
+                std::wstring wPass = passComp ? FromIl2Cpp(reinterpret_cast<tTmpGetText>(fnTmpGetText)(passComp, miTmpGetText)) : L"";
+
+                if (wEmail.empty() || wPass.empty()) {
+                    SetSignInErrorText(__this, "<color=#D32F2F>Email and password cannot be empty.</color>");
+                    return;
+                }
+                if (!IsValidEmailFormat(wEmail)) {
+                    SetSignInErrorText(__this, "<color=#D32F2F>Invalid email format.</color>");
+                    return;
+                }
+
+                // «апоминаем живое окно, пишем статус и Ќ≈ вызываем oSignInBtnClick (окно остаЄтс€ открытым!)
+                g_ActiveSignInComp = __this;
+                g_WaitingManualLogin = false;
+                SetSignInErrorText(__this, "<color=#1976D2>Signing in, please wait...</color>");
+
+                std::string email(wEmail.begin(), wEmail.end());
+                std::string pass(wPass.begin(), wPass.end());
+                PerformLoginWithCredentials(email, pass);
+                return;
+            }
+        }
+
+        oSignInBtnClick(__this, btnType, method);
+    }
+
+    // ’ук на конструктор EntryProcess: забираем инстанс и IGameNavigator
+    void __fastcall hkEntryCtor(void* __this, void* a1, void* a2, void* a3, void* a4, void* a5,
+        void* a6, void* a7, void* a8, void* a9, void* a10, void* a11, void* a12,
+        void* a13, void* a14, void* a15, void* a16, void* a17, void* a18, const void* method)
+    {
+        oEntryCtor(__this, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, method);
+        g_EntryProcess = __this;
+        g_GameNavigator = a11; // 11-й аргумент конструктора Ч IGameNavigator (см. твой дамп)
+        LogToFile(L"[Johren][UI] Captured EntryProcess=%p, IGameNavigator=%p", g_EntryProcess, g_GameNavigator);
+    }
+   
+    using tGetDeltaTime = float(__fastcall*)(const void* method);
+    static tGetDeltaTime oGetDeltaTime = nullptr;
+
+    float __fastcall hkGetDeltaTime(const void* method) {
+        if (g_ShowSignInError.exchange(false, std::memory_order_acq_rel)) {
+            if (g_ActiveSignInComp) {
+                SetSignInErrorText(g_ActiveSignInComp, g_LoginErrorPrompt.c_str());
+                g_WaitingManualLogin = true; // –азрешаем повторное нажатие Submit
+            }
+        }
+        if (g_CloseSignInWindow.exchange(false, std::memory_order_acq_rel)) {
+            if (g_ActiveSignInComp && oSignInBtnClick) {
+                oSignInBtnClick(g_ActiveSignInComp, 1, miSignInBtnClick); // Ўтатно закрываем окно один раз
+                g_ActiveSignInComp = nullptr;
+            }
+        }
+        if (g_NeedMintInMainThread.exchange(false, std::memory_order_acq_rel)) {
+            StartJohrenTokenMint(g_hGA);
+        }
+
+        if (g_PendingSignInSource) {
+            void* klass = il.object_get_class(g_PendingSignInSource);
+            void* mGetStatus = FindMethod(klass, "GetStatus", 1);
+            if (mGetStatus && il.runtime_invoke) {
+                void* args[1] = { &g_PendingSignInToken };
+                void* exc = nullptr;
+                void* res = il.runtime_invoke(mGetStatus, g_PendingSignInSource, args, &exc);
+                int status = res ? *reinterpret_cast<int*>(il.object_unbox(res)) : 1;
+
+                if (status != 0) {
+                    LogToFile(L"[Johren][TCS] SignInIfEnable complete (status=%d) Ч resume!", status);
+                    g_PendingSignInSource = nullptr;
+
+                    // 1. ѕровер€ем, кто на самом деле лежит в g_TitleTcs
+                    void* tcsClass = g_TitleTcs ? il.object_get_class(g_TitleTcs) : nullptr;
+                    const char* tcsName = (tcsClass && il.class_get_name) ? il.class_get_name(tcsClass) : "<null>";
+                    LogToFile(L"[Johren][DEBUG] Before TrySetResult: g_TitleTcs=%p, class='%hs'", g_TitleTcs, tcsName);
+
+                    // 2. ¬ызываем TrySetResult и логируем его возврат (true/false)
+                    if (g_TitleTcs && miTitleTcsTrySetResult) {
+                        using tTrySetResult = bool(__fastcall*)(void* __this, const void* method);
+                        auto fnSet = reinterpret_cast<tTrySetResult>(MethodPointer(miTitleTcsTrySetResult));
+                        bool ok = fnSet ? fnSet(g_TitleTcs, miTitleTcsTrySetResult) : false;
+                        LogToFile(L"[Johren][DEBUG] TrySetResult returned: %d", (int)ok);
+                        g_TitleTcs = nullptr;
+                    }
+
+                    if (fnTimeDeltaTime) MH_DisableHook(fnTimeDeltaTime);
+                }
+            }
+        }
+
+        return oGetDeltaTime(method);
+    }
+
     // -------------------------------------------------------------------- ”становка
     static bool Hook(void* target, void* detour, void** original, const char* tag) {
         if (!target) return false;
         if (!IsExecutable(target)) {
-            LogToFile(L"[Johren] ERROR: %hs Ч адрес 0x%p не исполн€емый (MethodInfo вместо methodPointer?)", tag, target);
+            LogToFile(L"[Johren] ERROR: %hs - address 0x%p is not executable (MethodInfo instead of methodPointer?)", tag, target);
             return false;
         }
         MH_STATUS c = MH_CreateHook(target, detour, original);
@@ -1009,7 +1429,7 @@ namespace JohrenBridge {
 
     void Install(HMODULE hGameAssembly) {
         g_hGA = hGameAssembly;
-        LogToFile(L"[Johren] TargetPlatform=Johren: включаю сетевой мост (платформа клиента не мен€етс€).");
+        LogToFile(L"[Johren] TargetPlatform=Johren: enabling network bridge (client platform remains unchanged).");
         if (!ResolveApi()) return;
         if (!LoadSession()) return;
 
@@ -1024,7 +1444,7 @@ namespace JohrenBridge {
         void* mSteamSignIn = FindMethod(kSteam, "TrySignInAsync", 0);
         void* mBaseUrl = FindMethod(kApi, "get_BaseUrl", 0);
         if ((!mSignIn && !mSteamSignIn) || !mBaseUrl) {
-            LogToFile(L"[Johren] Ќе найдены TrySignInAsync/get_BaseUrl Ч мост отключЄн.");
+            LogToFile(L"[Johren] TrySignInAsync/get_BaseUrl not found Ч bridge disabled.");
             return;
         }
         g_ApiClientClass = kApi;
@@ -1033,7 +1453,7 @@ namespace JohrenBridge {
 
         if (!Hook(MethodPointer(mBaseUrl), &hkGetBaseUrl,
             reinterpret_cast<void**>(&oGetBaseUrl), "ApiClient.get_BaseUrl")) {
-            LogToFile(L"[Johren] Ќе удалось хукнуть TrySignInAsync/get_BaseUrl Ч мост отключЄн.");
+            LogToFile(L"[Johren] Failed to hook TrySignInAsync/get_BaseUrl Ч bridge disabled.");
             return;
         }
 
@@ -1048,11 +1468,11 @@ namespace JohrenBridge {
         }
 
         if (!hookedSignIn) {
-            LogToFile(L"[Johren] Ќе удалось хукнуть TrySignIn Ч мост отключЄн.");
+            LogToFile(L"[Johren] Failed to hook TrySignIn Ч bridge disabled.");
             return;
         }
         g_Ready = true;
-
+        LogToFile(L"[Johren] g_Ready = true.");
         struct { const char* name; void* detour; void** orig; } getters[] = {
             { "get_MasterDataUrl",    reinterpret_cast<void*>(&hkGetMasterDataUrl), reinterpret_cast<void**>(&oGetMasterDataUrl) },
             { "get_AssetsUrl",        reinterpret_cast<void*>(&hkGetAssetsUrl),     reinterpret_cast<void**>(&oGetAssetsUrl) },
@@ -1061,6 +1481,65 @@ namespace JohrenBridge {
         for (auto& g : getters)
             if (void* m = FindMethod(kApi, g.name, 0))
                 Hook(MethodPointer(m), g.detour, g.orig, g.name);
+
+        // --- –езолв и хуки дл€ нативного окна логина ---
+        const char* nsAssets[] = { "Assets", "" };
+        const char* nsSignIn[] = { "Assets.GameUi.ModalWindow.SignIn", "" };
+        const char* nsTmp[] = { "TMPro", "" };
+
+        void* kEntry = FindClass("EntryProcess", nsAssets, 2);
+        void* mEntryCtor = FindMethod(kEntry, ".ctor", 18);
+
+        void* kNav = FindClass("SignInComponentNavigation", nsSignIn, 2);
+        miOpenSignInWindow3 = FindMethod(kNav, "OpenSignInWindow", 3);
+        fnOpenSignInWindow3 = MethodPointer(miOpenSignInWindow3);
+
+        void* kSignInComp = FindClass("SignInComponent", nsSignIn, 2);
+        void* mBtnClick = FindMethod(kSignInComp, "<ProcessOnCreate>b__4_0", 1);
+        void* fEmail = FindField(kSignInComp, "emailInputField");
+        void* fPass = FindField(kSignInComp, "passwordInputField");
+        if (fEmail) offEmailField = il.field_get_offset(fEmail);
+        if (fPass)  offPassField = il.field_get_offset(fPass);
+        LogToFile(L"[Johren][UI] Resolving SignIn: kEntry=%p, kNav=%p, kSignInComp=%p, offEmail=0x%X, offPass=0x%X",
+            kEntry, kNav, kSignInComp, offEmailField, offPassField);
+
+        void* kTmpInput = FindClass("TMP_InputField", nsTmp, 2);
+        miTmpGetText = FindMethod(kTmpInput, "get_text", 0);
+        fnTmpGetText = MethodPointer(miTmpGetText);
+
+        if (mEntryCtor && fnOpenSignInWindow3 && mBtnClick && fnTmpGetText) {
+            Hook(MethodPointer(mEntryCtor), &hkEntryCtor, reinterpret_cast<void**>(&oEntryCtor), "EntryProcess..ctor");
+            Hook(MethodPointer(mBtnClick), &hkSignInBtnClick, reinterpret_cast<void**>(&oSignInBtnClick), "SignInComponent.OnBtnClick");
+            miSignInBtnClick = mBtnClick;
+            const char* nsUnity[] = { "UnityEngine", "" };
+            void* kTime = FindClass("Time", nsUnity, 2);
+            void* mDeltaTime = FindMethod(kTime, "get_deltaTime", 0);
+            fnTimeDeltaTime = MethodPointer(mDeltaTime);
+            if (fnTimeDeltaTime) {
+                Hook(fnTimeDeltaTime, &hkGetDeltaTime, reinterpret_cast<void**>(&oGetDeltaTime), "Time.get_deltaTime");
+            }
+            void* kApp = FindClass("Application", nsUnity, 2);
+            miAppQuit = FindMethod(kApp, "Quit", 0);
+            fnAppQuit = MethodPointer(miAppQuit);
+
+            const char* nsTitle[] = { "Assets.GameUi.Title", "" };
+            void* kTitle = FindClass("TitleController", nsTitle, 2);
+            miSignInIfEnable = FindMethod(kTitle, "SignInIfEnable", 0);
+            if (miSignInIfEnable) {
+                Hook(MethodPointer(miSignInIfEnable), &hkSignInIfEnable,
+                    reinterpret_cast<void**>(&oSignInIfEnable), "TitleController.SignInIfEnable");
+            }
+            void* fBody = FindField(kSignInComp, "body");
+            if (fBody) offBodyField = il.field_get_offset(fBody);
+
+            void* kTmpText = FindClass("TMP_Text", nsTmp, 2); // Ѕазовый класс дл€ TextMeshProUGUI
+            miTmpSetText = FindMethod(kTmpText, "set_text", 1);
+            fnTmpSetText = MethodPointer(miTmpSetText);
+        }
+        else {
+            LogToFile(L"[Johren][UI] WARN: not all UI login methods found (ctor=%p open=%p btn=%p txt=%p)",
+                mEntryCtor, fnOpenSignInWindow3, mBtnClick, fnTmpGetText);
+        }
     }
 
 } // namespace JohrenBridge
