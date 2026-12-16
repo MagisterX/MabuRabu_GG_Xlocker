@@ -50,3 +50,4 @@ Simply delete `version.dll` (and optionally `MabuRabu_GG_Xlocker.ini` / `MabuRab
 
 * [Renari](https://gist.github.com/Renari/9620aedb70b3827477432eab94e2da70) — for finding the original AOB signatures, reverse-engineering the initial game logic, and laying the groundwork for this project.
 * Hooking powered by [MinHook](https://github.com/tsudakageyu/minhook) by Tsuda Kageyu (BSD 2-Clause License).
+* [KurosakiHT](https://github.com/KurosakiHT) - for providing initial logic of johrenBridge
