@@ -747,7 +747,7 @@ namespace JohrenBridge {
             std::string st = ExtractJsonField(responseText, "st");
             if (st.empty()) {
                 LogToFile(L"[Johren][Mint] ERROR User.St: %.200hs", responseText.c_str());
-                g_LoginErrorPrompt = "<color=#D32F2F>Session error (User.St). Try again.</color>";
+                g_LoginErrorPrompt = "<color=#D32F2F>Session error (User.St). Try again.</color>\nEnter your Johren account credentials";
                 g_ShowSignInError.store(true, std::memory_order_release);
                 return true;
             }
@@ -802,7 +802,7 @@ namespace JohrenBridge {
             }
             else {
                 LogToFile(L"[Johren][Mint] ERROR makeRequest (bodyLen=%zu): %.200hs", innerBody.size(), responseText.c_str());
-                g_LoginErrorPrompt = "<color=#D32F2F>Server auth failed. Try again.</color>";
+                g_LoginErrorPrompt = "<color=#D32F2F>Server auth failed. Try again.</color>\nEnter your Johren account credentials";
                 g_ShowSignInError.store(true, std::memory_order_release);
             }
             return true;
@@ -1229,7 +1229,7 @@ namespace JohrenBridge {
             if (pPos == std::string::npos) {
                 LogToFile(L"[Johren][UI] ERROR: field 'page' not found");     
                 WinHttpCloseHandle(hSess);
-                g_LoginErrorPrompt = "<color=#D32F2F>Connection error (page). Try again.</color>";
+                g_LoginErrorPrompt = "<color=#D32F2F>Connection error (page). Try again.</color>\nEnter your Johren account credentials";
                 g_ShowSignInError.store(true, std::memory_order_release);
                 return;
             }
@@ -1248,7 +1248,7 @@ namespace JohrenBridge {
             size_t rPos = cbPage.find("result=");
             if (rPos == std::string::npos) {
                 LogToFile(L"[Johren][UI] ERROR: Wrong email/password");
-                g_LoginErrorPrompt = "<color=#D32F2F>Wrong email/password.</color>";
+                g_LoginErrorPrompt = "<color=#D32F2F>Wrong email/password.</color>\nEnter your Johren account credentials";
                 g_ShowSignInError.store(true, std::memory_order_release);
                 return;
             }
@@ -1259,7 +1259,7 @@ namespace JohrenBridge {
             std::string uid = ExtractJsonField(decrypted, "user_id");
             if (uid.empty()) {
                 LogToFile(L"[Johren][UI] ERROR: Failed to read user_id");
-                g_LoginErrorPrompt = "<color=#D32F2F>Failed to read account ID. Try again.</color>";
+                g_LoginErrorPrompt = "<color=#D32F2F>Failed to read account ID. Try again.</color>\nEnter your Johren account credentials";
                 g_ShowSignInError.store(true, std::memory_order_release);
                 return;
             }

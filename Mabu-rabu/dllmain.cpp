@@ -245,7 +245,7 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method) {
 
     if (g_SpoofPlatform && platform != GetCockpitPlatform()) {
         static int spoofLogCount = 0;
-        if (spoofLogCount < 20) {
+        if (spoofLogCount < 6) {
             LogToFile(L"[Mabu-rabu] Spoofing GamePlatform: %d -> %d", platform, GetCockpitPlatform());
             spoofLogCount++;
         }
