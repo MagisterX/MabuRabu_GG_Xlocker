@@ -43,6 +43,5 @@ std::string ToUtf8(void* ilStr);
 std::string ExtractJsonString(const std::string& json, const char* key);
 std::string ExtractJsonField (const std::string& json, const char* key);
 std::string UrlEncode        (const std::string& value);
-void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount, void** outMethodInfo = nullptr);
-void* CreateMethodInfoFilter(void* targetMethodInfo, void* detourFn, void** ppOriginal, const char* tag = "unknown");
+void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount, void** outMethodInfo = nullptr, void** outClass = nullptr);
 

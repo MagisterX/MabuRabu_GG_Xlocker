@@ -142,7 +142,8 @@ std::string ToUtf8(void* ilStr) {
     }
 
     // Вспомогательный поиск без прямых C++-объектов внутри __try
-    static void* TryFindIL2CPPMethodInternal(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount, void** outMethodInfo = nullptr) {
+    static void* TryFindIL2CPPMethodInternal(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, 
+                                             int argsCount, void** outMethodInfo = nullptr, void** outClass = nullptr) {
         auto il2cpp_domain_get = reinterpret_cast<void* (*)()>(GetProcAddress(hMod, "il2cpp_domain_get"));
         auto il2cpp_domain_get_assemblies = reinterpret_cast<void** (*)(void*, size_t*)>(GetProcAddress(hMod, "il2cpp_domain_get_assemblies"));
         auto il2cpp_assembly_get_image = reinterpret_cast<void* (*)(void*)>(GetProcAddress(hMod, "il2cpp_assembly_get_image"));
@@ -221,6 +222,7 @@ std::string ToUtf8(void* ilStr) {
                     void** methodInfo = il2cpp_class_get_method_from_name(klass, methodName, argsCount);
                     if (methodInfo && *methodInfo) {
                         if (outMethodInfo) *outMethodInfo = methodInfo;
+                        if (outClass) *outClass = klass; // <--- Возвращаем найденный Il2CppClass*
                         result = *methodInfo;
                         break;
                     }
@@ -234,10 +236,10 @@ std::string ToUtf8(void* ilStr) {
         return result;
     }
 
-
-    void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName, int argsCount, void** outMethodInfo) {
+    void* FindMethodViaIL2CPP(HMODULE hMod, const char* namespaze, const char* className, const char* methodName,
+                              int argsCount, void** outMethodInfo, void** outClass) {
         for (int attempt = 0; attempt < 16; ++attempt) {
-            if (void* fnPtr = TryFindIL2CPPMethodInternal(hMod, namespaze, className, methodName, argsCount, outMethodInfo)) {
+            if (void* fnPtr = TryFindIL2CPPMethodInternal(hMod, namespaze, className, methodName, argsCount, outMethodInfo, outClass)) {
                 uintptr_t rva = reinterpret_cast<uintptr_t>(fnPtr) - reinterpret_cast<uintptr_t>(hMod);
                 LogToFile(L"[Mabu-rabu] [IL2CPP] Found %hs.%hs at RVA: 0x%llX (attempt %d)", className, methodName, rva, attempt + 1);
                 return fnPtr;
@@ -266,98 +268,4 @@ std::string ToUtf8(void* ilStr) {
             tag, isMatch ? "PASS (OURS)" : "BLOCKED (FOLDED)", rcx, rdx, targetMi);
     }
 
-    void* CreateMethodInfoFilter(void* targetMethodInfo, void* detourFn, void** ppOriginal, const char* tag) {
-        uint8_t* stub = reinterpret_cast<uint8_t*>(
-            VirtualAlloc(nullptr, 256, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (!stub) return nullptr;
-
-        // Таблица данных вынесена на 0xC0 (код занимает ~0x7E байт — наложения гарантированно нет)
-        *reinterpret_cast<void**>(stub + 0xC0) = targetMethodInfo;
-        *reinterpret_cast<void**>(stub + 0xC8) = detourFn;
-        *reinterpret_cast<void***>(stub + 0xD0) = ppOriginal;
-        *reinterpret_cast<const char**>(stub + 0xD8) = tag;
-        *reinterpret_cast<void**>(stub + 0xE0) = reinterpret_cast<void*>(&LogFilterEvent);
-
-        uint8_t* p = stub;
-
-        // Сохраняем volatile GPR (48 байт)
-        *p++ = 0x51;                                // push rcx
-        *p++ = 0x52;                                // push rdx
-        *p++ = 0x41; *p++ = 0x50;                   // push r8
-        *p++ = 0x41; *p++ = 0x51;                   // push r9
-        *p++ = 0x41; *p++ = 0x52;                   // push r10
-        *p++ = 0x41; *p++ = 0x53;                   // push r11
-
-        // Выделяем 0x78 байт на стеке
-        *p++ = 0x48; *p++ = 0x83; *p++ = 0xEC; *p++ = 0x78; // sub rsp, 0x78
-
-        // Сохраняем XMM0..XMM3 в [rsp+0x30..0x60]
-        *p++ = 0x0F; *p++ = 0x11; *p++ = 0x44; *p++ = 0x24; *p++ = 0x30;
-        *p++ = 0x0F; *p++ = 0x11; *p++ = 0x4C; *p++ = 0x24; *p++ = 0x40;
-        *p++ = 0x0F; *p++ = 0x11; *p++ = 0x54; *p++ = 0x24; *p++ = 0x50;
-        *p++ = 0x0F; *p++ = 0x11; *p++ = 0x5C; *p++ = 0x24; *p++ = 0x60;
-
-        // r9 = targetMethodInfo (0xC0)
-        *p++ = 0x4C; *p++ = 0x8B; *p++ = 0x0D;
-        int32_t dMi1 = static_cast<int32_t>((stub + 0xC0) - (p + 4));
-        memcpy(p, &dMi1, 4); p += 4;
-
-        // isMatch = (rdx == r9) || (rcx == r9)
-        *p++ = 0x31; *p++ = 0xC0;                   // xor eax, eax
-        *p++ = 0x4C; *p++ = 0x39; *p++ = 0xCA;      // cmp rdx, r9
-        *p++ = 0x0F; *p++ = 0x94; *p++ = 0xC0;      // sete al
-        *p++ = 0x4C; *p++ = 0x39; *p++ = 0xC9;      // cmp rcx, r9
-        *p++ = 0x41; *p++ = 0x0F; *p++ = 0x94; *p++ = 0xC2; // sete r10b
-        *p++ = 0x44; *p++ = 0x08; *p++ = 0xD0;      // or al, r10b
-
-        // Аргументы для LogFilterEvent(tag, rcx, rdx, targetMi, isMatch)
-        *p++ = 0x48; *p++ = 0x89; *p++ = 0x44; *p++ = 0x24; *p++ = 0x20; // [rsp+0x20] = isMatch
-        *p++ = 0x49; *p++ = 0x89; *p++ = 0xD0;      // mov r8, rdx
-        *p++ = 0x48; *p++ = 0x89; *p++ = 0xCA;      // mov rdx, rcx
-        *p++ = 0x48; *p++ = 0x8B; *p++ = 0x0D;      // mov rcx, tag (0xD8)
-        int32_t dTag = static_cast<int32_t>((stub + 0xD8) - (p + 4));
-        memcpy(p, &dTag, 4); p += 4;
-
-        // call LogFilterEvent (0xE0)
-        *p++ = 0xFF; *p++ = 0x15;
-        int32_t dLog = static_cast<int32_t>((stub + 0xE0) - (p + 4));
-        memcpy(p, &dLog, 4); p += 4;
-
-        // Восстанавливаем XMM0..XMM3 и GPR
-        *p++ = 0x0F; *p++ = 0x10; *p++ = 0x44; *p++ = 0x24; *p++ = 0x30;
-        *p++ = 0x0F; *p++ = 0x10; *p++ = 0x4C; *p++ = 0x24; *p++ = 0x40;
-        *p++ = 0x0F; *p++ = 0x10; *p++ = 0x54; *p++ = 0x24; *p++ = 0x50;
-        *p++ = 0x0F; *p++ = 0x10; *p++ = 0x5C; *p++ = 0x24; *p++ = 0x60;
-        *p++ = 0x48; *p++ = 0x83; *p++ = 0xC4; *p++ = 0x78; // add rsp, 0x78
-        *p++ = 0x41; *p++ = 0x5B;                   // pop r11
-        *p++ = 0x41; *p++ = 0x5A;                   // pop r10
-        *p++ = 0x41; *p++ = 0x59;                   // pop r9
-        *p++ = 0x41; *p++ = 0x58;                   // pop r8
-        *p++ = 0x5A;                                // pop rdx
-        *p++ = 0x59;                                // pop rcx
-
-        // Финальная проверка: if (rdx == targetMethodInfo || rcx == targetMethodInfo) -> detourFn
-        *p++ = 0x48; *p++ = 0x8B; *p++ = 0x05;      // mov rax, targetMethodInfo (0xC0)
-        int32_t dMi2 = static_cast<int32_t>((stub + 0xC0) - (p + 4));
-        memcpy(p, &dMi2, 4); p += 4;
-
-        *p++ = 0x48; *p++ = 0x39; *p++ = 0xC2;      // cmp rdx, rax
-        *p++ = 0x74; *p++ = 0x05;                   // je is_ours (+5)
-        *p++ = 0x48; *p++ = 0x39; *p++ = 0xC1;      // cmp rcx, rax
-        *p++ = 0x75; *p++ = 0x06;                   // jne not_ours (+6)
-
-        // is_ours: jmp [detourFn] (0xC8)
-        *p++ = 0xFF; *p++ = 0x25;
-        int32_t dDet = static_cast<int32_t>((stub + 0xC8) - (p + 4));
-        memcpy(p, &dDet, 4); p += 4;
-
-        // not_ours: mov rax, ppOriginal (0xD0); jmp [rax]
-        *p++ = 0x48; *p++ = 0x8B; *p++ = 0x05;
-        int32_t dOrig = static_cast<int32_t>((stub + 0xD0) - (p + 4));
-        memcpy(p, &dOrig, 4); p += 4;
-        *p++ = 0xFF; *p++ = 0x20;
-
-        FlushInstructionCache(GetCurrentProcess(), stub, 256);
-        return stub;
-    }
 

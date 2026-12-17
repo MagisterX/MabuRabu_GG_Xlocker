@@ -30,6 +30,7 @@
 #include "Config.h"
 #include "johrenBridge.h"
 #include "Utils.h"
+#include "Version.h"
 
 
 // Конвертация GamePlatform в BundleConfiguration.BundleTypes
@@ -61,49 +62,8 @@ static inline bool SpoofBundle() { return g_Config.ForcePlatform && !IsJohren();
 // Флаг активен только внутри текущего потока на время выполнения CreateAssetEnvironmentSettings
 thread_local bool g_SpoofPlatformForAssets = false;
 
-// --- Хук на BundleConfiguration.get_GamePlatform ---
-typedef int(__fastcall* tBundleGetGamePlatform)(void* __this, const void* method);
-tBundleGetGamePlatform oBundleGetGamePlatform = nullptr;
-
-int __fastcall hkBundleGetGamePlatform(void* __this, const void* method) {
-    int orig = oBundleGetGamePlatform(__this, method);
-    if (SpoofBundle()) {
-        int target = static_cast<int>(g_Config.TargetPlatform);
-        if (orig != target) {
-            static int logCount = 0;
-            if (logCount < 10) {
-                LogToFile(L"[Mabu-rabu] Spoofing BundleGamePlatform: %d -> %d", orig, target);
-                logCount++;
-            }
-        }
-        return target;
-    }
-    return orig;
-}
-
 // Локальный флаг потока: активен только внутри трех целевых методов
 thread_local bool g_SpoofPlatform = false;
-
-// Вспомогательная лямбда или функция для удобного логирования каждого хука
-bool CreateAndEnableHook(const wchar_t* name, uintptr_t base, uintptr_t rva, void* detour, void** original) {
-    void* target = reinterpret_cast<void*>(base + rva);
-    MH_STATUS createStatus = MH_CreateHook(target, detour, original);
-    if (createStatus != MH_OK) {
-        LogToFile(L"[Mabu-rabu] ERROR: MH_CreateHook failed for %s (RVA: 0x%llX, Addr: 0x%p) | Status: %d",
-            name, rva, target, createStatus);
-        return false;
-    }
-
-    MH_STATUS enableStatus = MH_EnableHook(target);
-    if (enableStatus != MH_OK) {
-        LogToFile(L"[Mabu-rabu] ERROR: MH_EnableHook failed for %s (Addr: 0x%p) | Status: %d",
-            name, target, enableStatus);
-        return false;
-    }
-
-    LogToFile(L"[Mabu-rabu] SUCCESS: Hooked %s (RVA: 0x%llX, Addr: 0x%p)", name, rva, target);
-    return true;
-}
 
 // Глобальные буферы для захваченных динамических ссылок EroLabs
 static std::string g_CapturedAssetsUrl;
@@ -249,21 +209,19 @@ static void SendErolabsEnvProbe() {
 typedef void(__fastcall* tUpdateDataModel)(void* __this, void* arguments, const void* method);
 tUpdateDataModel oUpdateDataModel = nullptr;
 
-thread_local GamePlatform g_OverridePlatform = GamePlatform::Unknown;
-
 // --- 1. Хук на ApplicationConfiguration.get_GamePlatform ---
-typedef uintptr_t(__fastcall* tGetGamePlatform)(void* __this, const void* method, uintptr_t a3, uintptr_t a4);
+// Чистый, типизированный хук (без мусорных аргументов a3, a4 и проверок rawRet > 100)
+typedef int(__fastcall* tGetGamePlatform)(void* __this, const void* method);
 static tGetGamePlatform oGetGamePlatform = nullptr;
-uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method, uintptr_t a3, uintptr_t a4) {
-    uintptr_t rawRet = oGetGamePlatform(__this, method, a3, a4);
+// Глобальный указатель на Il2CppClass* для ApplicationConfiguration
+static void* g_AppConfigClass = nullptr;
 
-    // Если это чужой сфёлденный геттер (вернул указатель > 100 или __this пустой) — не трогаем
-    if (!__this || rawRet > 100) {
-        return rawRet;
+uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method) {
+    if (!__this || !g_AppConfigClass || *(void**)__this != g_AppConfigClass) {
+        return oGetGamePlatform(__this, method);
     }
 
-    int platform = static_cast<int>(rawRet);
-    int origPlatform = platform;
+    int platform = oGetGamePlatform(__this, method);
 
     if (IsJohren()) {
         SendErolabsEnvProbe();
@@ -277,7 +235,6 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method, uintptr
 
     static int n0 = 0;
     if (n0 < 3) { ++n0; LogToFile(L"[Mabu-rabu] AppGamePlatform -> %d", platform); }
-    if (platform == 58) return static_cast<uintptr_t>(platform);
 
     if (g_SpoofPlatformForAssets && g_Config.FullPatch == ForceMode::ForceEnable
         && platform == (int)GamePlatform::Nutaku) {
@@ -295,8 +252,8 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method, uintptr
         return static_cast<uintptr_t>(GetCockpitPlatform());
     }
 
-    // Если платформу подменили — возвращаем новое значение `platform`, иначе нетронутый `rawRet`
-    return (platform != origPlatform) ? static_cast<uintptr_t>(platform) : rawRet;
+    return platform;
+
 }
 
 void __fastcall hkUpdateDataModel(void* __this, void* arguments, const void* method) {
@@ -534,9 +491,6 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
         pFileExists = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "Exists", 1);
         pReadAllBytes = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "ReadAllBytes", 1);
 
-        hookedExists = false;
-        hookedRead = false;
-
         if (pFileExists && MH_CreateHook(pFileExists, &hkFileExists, reinterpret_cast<void**>(&oFileExists)) == MH_OK) {
             hookedExists = (MH_EnableHook(pFileExists) == MH_OK);
         }
@@ -597,19 +551,15 @@ void* __fastcall hkBundleDeserialize(void* __this, void* reader, void* options, 
 void OnIL2CPPInitialized(HMODULE hGameAssembly) {
     LogToFile(L"[Mabu-rabu] Inside hk_il2cpp_init (Main Thread). Setting up hooks...");
 
-    auto HookIL2CPP = [&](const char* ns, const char* cls, const char* method, void* detour, void** original, int argsCount = 0, bool useFilter = false) {
+    auto HookIL2CPP = [&](const char* ns, const char* cls, const char* method, void* detour, void** original, int argsCount = 0, void** outClass = nullptr) {
         void* methodInfo = nullptr;
-        void* target = FindMethodViaIL2CPP(hGameAssembly, ns, cls, method, argsCount, &methodInfo);
+        void* target = FindMethodViaIL2CPP(hGameAssembly, ns, cls, method, argsCount, &methodInfo, outClass);
         if (!target || !methodInfo) {
             LogToFile(L"[Mabu-rabu] ERROR: Method not found: %hs.%hs::%hs\n", ns, cls, method);
             return;
         }
 
         void* hookTarget = detour;
-        if (useFilter) {
-            void* filteredDetour = CreateMethodInfoFilter(methodInfo, detour, original, method);
-            if (filteredDetour) hookTarget = filteredDetour;
-        }
 
         MH_STATUS stCreate = MH_CreateHook(target, hookTarget, original);
         MH_STATUS stEnable = (stCreate == MH_OK) ? MH_EnableHook(target) : stCreate;
@@ -622,12 +572,7 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
         };
 
     // Теперь можно безопасно искать сколь угодно много классов и методов по именам!
-    HookIL2CPP("Assets.Platform", "BundleConfiguration", "get_GamePlatform", &hkBundleGetGamePlatform, reinterpret_cast<void**>(&oBundleGetGamePlatform));
-
     HookIL2CPP("Assets.GameUi.Services", "EnvironmentService", "CreateAssetEnvironmentSettings", &hkCreateAssetEnv, reinterpret_cast<void**>(&oCreateAssetEnv), 2);
-
-    // Сюда же можно перенести и остальные хуки (или оставить их здесь)
-    uintptr_t base = reinterpret_cast<uintptr_t>(hGameAssembly);
   
     // 1. Хук на десериализатор bc.neko (заменяет правку файла на диске)
     HookIL2CPP(
@@ -639,7 +584,7 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
         2
     );
     // 2. Хук на ApplicationConfiguration.get_GamePlatform
-    HookIL2CPP("Assets.Configuration", "ApplicationConfiguration", "get_GamePlatform", &hkGetGamePlatform, reinterpret_cast<void**>(&oGetGamePlatform));
+    HookIL2CPP("Assets.Configuration", "ApplicationConfiguration", "get_GamePlatform", &hkGetGamePlatform, reinterpret_cast<void**>(&oGetGamePlatform), 0, &g_AppConfigClass);
 
     //3. кокпит
     HookIL2CPP(
@@ -812,10 +757,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             wcsstr(exePath, L"muv_luv_girlsgardenx_cl.exe") == nullptr) {
             return TRUE;
         }
-
         RotateLogFile();
 
         LoadConfig();
+        LogToFile(L"[Mabu-rabu] MabuRabu GG Xlocker ver " Xlocker_VERSION_STR_W);
         LogToFile(L"[Mabu-rabu] DLL_PROCESS_ATTACH in game process. Hooking LoadLibraryExW...");
 
         MH_Initialize();
