@@ -56,7 +56,7 @@ void __fastcall hkFloatingBtnShowEdge(void* __this, int fromState, const void* m
 
 // Johren: подменяем ТОЛЬКО ApplicationConfiguration.GamePlatform (аналог ForceJohren).
 // BundleConfiguration / bc.neko остаются EroLabs — иначе Android-путь и крэш каждого боя.
-static inline bool IsJohren() { return g_Config.TargetPlatform == GamePlatform::Johren; }
+static inline bool IsJohren() { return GetEffectivePlatform() == GamePlatform::Johren; }
 static inline bool SpoofBundle() { return g_Config.ForcePlatform && !IsJohren(); }
 
 // Флаг активен только внутри текущего потока на время выполнения CreateAssetEnvironmentSettings
@@ -222,6 +222,7 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method) {
     }
 
     int platform = oGetGamePlatform(__this, method);
+    GetEffectivePlatform(platform);
 
     if (IsJohren()) {
         SendErolabsEnvProbe();
@@ -253,7 +254,6 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method) {
     }
 
     return platform;
-
 }
 
 void __fastcall hkUpdateDataModel(void* __this, void* arguments, const void* method) {
@@ -487,7 +487,8 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
     void* pReadAllBytes = nullptr;
     bool hookedExists = false;
     bool hookedRead = false;
-    if (g_Config.TargetPlatform == GamePlatform::Steamworks || g_Config.TargetPlatform == GamePlatform::Nutaku) {
+    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku)
+        && g_Config.FullPatch!= ForceMode::Default) {
         pFileExists = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "Exists", 1);
         pReadAllBytes = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "ReadAllBytes", 1);
 
@@ -502,7 +503,8 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
 
     // Вызываем оригинал (игра сама увидит ffs.neko, прочитает наши байты и пойдет по нужной ветке)
     void* result = oCreateAssetEnv(__this, assetsUrl, staticContentUrl, method);
-    if (g_Config.TargetPlatform == GamePlatform::Steamworks || g_Config.TargetPlatform == GamePlatform::Nutaku) {
+    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku)
+        && g_Config.FullPatch != ForceMode::Default) {
         g_SpoofPlatformForAssets = false;
 
         // Сразу сносим оба системных хука
@@ -616,11 +618,11 @@ void OnIL2CPPInitialized(HMODULE hGameAssembly) {
 
     //5 Lab circle annihilation cannon
     //In the name of clean screenshots
-    if (g_Config.DisableLabsLogo && g_Config.TargetPlatform == GamePlatform::Erolabs)
+    if (g_Config.DisableLabsLogo)
         HookIL2CPP("Erolabs.Sdk", "FloatingButtonPresenter", "ShowAtEdge", &hkFloatingBtnShowEdge, reinterpret_cast<void**>(&oFloatingBtnShowEdge), 1);
 
     // 6 Johren bridge
-    if (g_Config.TargetPlatform == GamePlatform::Johren) {
+    if (g_Config.ForcePlatform && g_Config.TargetPlatform == GamePlatform::Johren) {
         HookIL2CPP("Best.HTTP", "HTTPResponse", "FinishedContentReceiving", &hkFinishedContentReceiving, reinterpret_cast<void**>(&oFinishedReceiving), 0);
         JohrenBridge::Install(hGameAssembly);
     }

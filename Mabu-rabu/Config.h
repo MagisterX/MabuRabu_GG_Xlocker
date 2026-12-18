@@ -59,6 +59,15 @@ void LoadConfig();
 void RotateLogFile();
 void LogToFile(const wchar_t* format, ...);
 
+inline GamePlatform GetEffectivePlatform(int detectedPlatform = 0) {
+    // Вычислится ровно 1 раз при самом первом вызове, дальше будет просто отдавать GamePlatform
+    static const GamePlatform cachedPlatform = (g_Config.ForcePlatform)
+        ? g_Config.TargetPlatform
+        : static_cast<GamePlatform>(detectedPlatform);
+
+    return cachedPlatform;
+}
+
 inline int GetCockpitPlatform() {
     // Вычислится ровно 1 раз при самом первом вызове, дальше будет просто отдавать готовый int
     static const int cachedPlatform = (g_Config.Cockpit == ForceMode::ForceEnable)

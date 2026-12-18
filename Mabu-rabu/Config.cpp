@@ -77,12 +77,14 @@ void LoadConfig() {
     int rawLog = GetPrivateProfileIntW(L"Settings", L"EnableLog", 0, iniPath.c_str());
     int cleanLog = SanitizeRange(rawLog, 0, 1);
     g_Config.EnableLog = (cleanLog == 1);
+    LogToFile(L"[Mabu-rabu] [Config] EnableLog set to: %d.", cleanLog);
 
     // 2. Режим кокпита (0..2)
     int rawCockpit = GetPrivateProfileIntW(L"Settings", L"Cockpit", static_cast<int>(ForceMode::ForceEnable), iniPath.c_str());
     int cleanCockpit = SanitizeRange(rawCockpit, static_cast<int>(ForceMode::Default), static_cast<int>(ForceMode::ForceDisable));
     if (cleanCockpit != -1) {
         g_Config.Cockpit = static_cast<ForceMode>(cleanCockpit);
+        LogToFile(L"[Mabu-rabu] [Config] Cockpit set to: %d.", cleanCockpit);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid Cockpit mode: %d. Falling back to Default (0).", rawCockpit);
@@ -94,6 +96,7 @@ void LoadConfig() {
     int cleanForce = SanitizeRange(rawForce, 0, 1);
     if (cleanForce != -1) {
         g_Config.ForcePlatform = (cleanForce == 1);
+        LogToFile(L"[Mabu-rabu] [Config] ForcePlatform set to: %d.", cleanForce);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid ForcePlatform value: %d. Disabling.", rawForce);
@@ -105,6 +108,7 @@ void LoadConfig() {
     int cleanPlatform = SanitizeRange(rawPlatform, static_cast<int>(GamePlatform::Dmm), static_cast<int>(GamePlatform::Steamworks));
     if (cleanPlatform != -1) {
         g_Config.TargetPlatform = static_cast<GamePlatform>(cleanPlatform);
+        LogToFile(L"[Mabu-rabu] [Config] TargetPlatform set to: %d.", cleanPlatform);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Provided invalid platform: %d. Disabling ForcePlatform.", rawPlatform);
@@ -117,6 +121,7 @@ void LoadConfig() {
     int cleanXPatch = SanitizeRange(rawXPatch, static_cast<int>(ForceMode::Default), static_cast<int>(ForceMode::ForceDisable));
     if (cleanXPatch != -1) {
         g_Config.X_patch = static_cast<ForceMode>(cleanXPatch);
+        LogToFile(L"[Mabu-rabu] [Config] X-patch set to: %d.", cleanXPatch);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid X_patch value: %d. Falling back to Default (0).", rawXPatch);
@@ -128,6 +133,7 @@ void LoadConfig() {
     int cleanFullPatch = SanitizeRange(rawFullPatch, static_cast<int>(ForceMode::Default), static_cast<int>(ForceMode::ForceDisable));
     if (cleanFullPatch != -1) {
         g_Config.FullPatch = static_cast<ForceMode>(cleanFullPatch);
+        LogToFile(L"[Mabu-rabu] [Config] FullPatch set to: %d.", cleanFullPatch);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid FullPatch value: %d. Falling back to Default (0).", rawFullPatch);
@@ -139,6 +145,7 @@ void LoadConfig() {
     int cleanLogo = SanitizeRange(rawLogo, 0, 1);
     if (cleanLogo != -1) {
         g_Config.DisableLabsLogo = (cleanLogo == 1);
+        LogToFile(L"[Mabu-rabu] [Config] LabsLogo set to: %d.", cleanLogo);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid LabsLogo value: %d. Disabling.", rawLogo);
@@ -150,6 +157,7 @@ void LoadConfig() {
     int cleanMosaLina = SanitizeRange(rawMosaLina, 0, 1);
     if (cleanMosaLina != -1) {
         g_Config.MosaLina = (cleanMosaLina == 1);
+        LogToFile(L"[Mabu-rabu] [Config] MosaLina set to: %d.", cleanMosaLina);
     }
     else {
         LogToFile(L"[Mabu-rabu] [Config] Invalid MosaLina value: %d. Disabling.", rawMosaLina);
