@@ -2,7 +2,7 @@
 
 #define Xlocker_MAJOR 1
 #define Xlocker_MINOR 5
-#define Xlocker_BUILD 0
+#define Xlocker_BUILD 1
 #define Xlocker_REV   0
 
 #define _A2(a)     #a
