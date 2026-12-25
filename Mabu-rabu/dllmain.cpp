@@ -237,8 +237,9 @@ uintptr_t __fastcall hkGetGamePlatform(void* __this, const void* method) {
     static int n0 = 0;
     if (n0 < 3) { ++n0; LogToFile(L"[Mabu-rabu] AppGamePlatform -> %d", platform); }
 
-    if (g_SpoofPlatformForAssets && g_Config.FullPatch == ForceMode::ForceEnable
-        && platform == (int)GamePlatform::Nutaku) {
+    if (g_SpoofPlatformForAssets && 
+       ((g_Config.FullPatch == ForceMode::ForceEnable  && platform == (int)GamePlatform::Nutaku)
+     ||(g_Config.FullPatch == ForceMode::ForceDisable && platform == (int)GamePlatform::Erolabs))) {
         int target = (int)GamePlatform::Steamworks;
         LogToFile(L"[Mabu-rabu] Forcing Nutaku to eat ffs.neko patch: %d -> %d", platform, target);
         return static_cast<uintptr_t>(target);
@@ -487,7 +488,8 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
     void* pReadAllBytes = nullptr;
     bool hookedExists = false;
     bool hookedRead = false;
-    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku)
+    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku
+        || (GetEffectivePlatform() == GamePlatform::Erolabs&& g_Config.FullPatch == ForceMode::ForceDisable))
         && g_Config.FullPatch!= ForceMode::Default) {
         pFileExists = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "Exists", 1);
         pReadAllBytes = FindMethodViaIL2CPP(hGameAssembly, "System.IO", "File", "ReadAllBytes", 1);
@@ -498,12 +500,14 @@ void* __fastcall hkCreateAssetEnv(void* __this, void* assetsUrl, void* staticCon
         if (pReadAllBytes && MH_CreateHook(pReadAllBytes, &hkFileReadAllBytes, reinterpret_cast<void**>(&oFileReadAllBytes)) == MH_OK) {
             hookedRead = (MH_EnableHook(pReadAllBytes) == MH_OK);
         }
+        //LogToFile(L"[Mabu-rabu] enable spoof for %d." , GetEffectivePlatform());
         g_SpoofPlatformForAssets = true;
     }
 
     // Вызываем оригинал (игра сама увидит ffs.neko, прочитает наши байты и пойдет по нужной ветке)
     void* result = oCreateAssetEnv(__this, assetsUrl, staticContentUrl, method);
-    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku)
+    if ((GetEffectivePlatform() == GamePlatform::Steamworks || GetEffectivePlatform() == GamePlatform::Nutaku
+        || (GetEffectivePlatform() == GamePlatform::Erolabs && g_Config.FullPatch == ForceMode::ForceDisable))
         && g_Config.FullPatch != ForceMode::Default) {
         g_SpoofPlatformForAssets = false;
 

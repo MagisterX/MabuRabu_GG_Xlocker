@@ -47,7 +47,7 @@ static void CreateDefaultConfig(const std::wstring& iniPath) {
             "\r\n"
             "; Full patch / restore altered assets (0 = do nothing, 1 = force enable, 2 = force disable)\r\n"
             "FullPatch=0\r\n"
-            "; same as changing ffs.neko file. No effect on EroLab\r\n"
+            "; same as changing ffs.neko file.\r\n"
             "\r\n"
             "; Annoyed by EroLabs circle on your screen? (0 = do nothing, 1 = circle begone)\r\n"
             "LabsLogo=0\r\n"
