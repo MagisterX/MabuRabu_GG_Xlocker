@@ -20,6 +20,11 @@ A lightweight `version.dll` proxy plugin for **Girls Garden** that unlocks platf
    ```text
    ...\Steam\steamapps\common\マブラヴ ガールズガーデン\version.dll
    ```
+   **2.1.** *For Steam Deck and other Linux users:*  
+   Open game properties in Steam and in Launch Options write this:
+   ```text
+   WINEDLLOVERRIDES="version=n,b" %command%
+   ```
 3. Launch the game once. A default configuration file `MabuRabu_GG_Xlocker.ini` will be generated automatically in the same folder.
 4. Open `MabuRabu_GG_Xlocker.ini` with any text editor to adjust your preferences, then restart the game.
 
